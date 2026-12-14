@@ -38,6 +38,7 @@ quick-xml = "0.42"
 markup5ever = "0.40"
 which = "8.0.7"
 tempfile = "3"
+mime_guess = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
