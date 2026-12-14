@@ -74,18 +74,31 @@ pub fn settings_path() -> PathBuf {
         .join("settings.json")
 }
 
-/// Reads the settings file. A missing or unreadable file gives the defaults.
+/// Reads the settings file. A missing, unreadable or invalid file gives the
+/// defaults; [`save`] keeps a copy of an invalid one.
 pub fn load() -> Settings {
     load_from(&settings_path())
 }
 
 fn load_from(path: &Path) -> Settings {
-    std::fs::read(path)
+    let mut s = std::fs::read(path)
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .and_then(|bytes| parse(&bytes).ok())
+        .unwrap_or_default();
+    if s.diagram_timeout_secs == 0 {
+        s.diagram_timeout_secs = Settings::default().diagram_timeout_secs;
+    }
+    s
 }
 
+/// Parses the file contents, allowing the UTF-8 BOM some editors add.
+fn parse(bytes: &[u8]) -> serde_json::Result<Settings> {
+    serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes))
+}
+
+/// Writes the settings file. An existing file that cannot be parsed is first
+/// copied to `settings.json.bad`; if it cannot be read or copied, nothing is
+/// written.
 pub fn save(s: &Settings) -> io::Result<()> {
     save_to(s, &settings_path())
 }
@@ -94,8 +107,20 @@ fn save_to(s: &Settings, path: &Path) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    back_up_if_invalid(path)?;
     let json = serde_json::to_vec_pretty(s).map_err(io::Error::other)?;
     std::fs::write(path, json)
+}
+
+fn back_up_if_invalid(path: &Path) -> io::Result<()> {
+    match std::fs::read(path) {
+        Ok(bytes) if parse(&bytes).is_err() => {
+            std::fs::write(path.with_extension("json.bad"), bytes)
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Moves `path` to the front of the recent files list.
@@ -224,6 +249,91 @@ mod tests {
         assert_eq!(load_from(&path), s);
         let json = fs::read_to_string(&path).unwrap();
         assert!(json.contains(r#""theme": "light""#), "{json}");
+    }
+
+    #[test]
+    fn file_with_utf8_bom_loads_and_is_not_backed_up() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, b"\xEF\xBB\xBF{\"theme\":\"dark\"}").unwrap();
+
+        let s = load_from(&path);
+        assert_eq!(s.theme, Theme::Dark);
+
+        save_to(&s, &path).unwrap();
+        assert!(!dir.path().join("settings.json.bad").exists());
+    }
+
+    #[test]
+    fn save_over_good_or_missing_file_makes_no_backup() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        save_to(&Settings::default(), &path).unwrap();
+        save_to(&Settings::default(), &path).unwrap();
+        assert!(!dir.path().join("settings.json.bad").exists());
+    }
+
+    #[test]
+    fn save_keeps_a_copy_of_a_corrupt_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let original: &[u8] = b"{\"tools\":{\"d2\":\"C:\\tools\\d2.exe\"},}\r\n\xff";
+        fs::write(&path, original).unwrap();
+
+        save_to(&load_from(&path), &path).unwrap();
+
+        assert_eq!(
+            fs::read(dir.path().join("settings.json.bad")).unwrap(),
+            original
+        );
+        assert_defaults(&load_from(&path));
+        assert_ne!(fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn save_does_not_write_when_the_backup_fails() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, b"{typo").unwrap();
+        // A directory in the way makes the copy fail.
+        fs::create_dir(dir.path().join("settings.json.bad")).unwrap();
+
+        assert!(save_to(&Settings::default(), &path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{typo");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_does_not_write_when_the_file_cannot_be_read() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_WRITE: u32 = 2;
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, b"{typo").unwrap();
+        // Others may write the file but not read it while this handle is open.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+
+        assert!(save_to(&Settings::default(), &path).is_err());
+        drop(lock);
+        assert_eq!(fs::read(&path).unwrap(), b"{typo");
+    }
+
+    #[test]
+    fn zero_timeout_loads_as_default() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"diagram_timeout_secs":0,"theme":"dark"}"#).unwrap();
+        let s = load_from(&path);
+        assert_eq!(s.diagram_timeout_secs, 15);
+        assert_eq!(s.theme, Theme::Dark);
+
+        fs::write(&path, r#"{"diagram_timeout_secs":1}"#).unwrap();
+        assert_eq!(load_from(&path).diagram_timeout_secs, 1);
     }
 
     #[test]
