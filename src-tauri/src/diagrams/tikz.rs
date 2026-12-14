@@ -19,7 +19,7 @@ const REFUSED: &str = "TikZ 原始碼含不允許的指令：";
 // nor a variable is refused.
 
 /// Drawing commands. `\begin` and `\end` only with [`ENVIRONMENTS`].
-const COMMANDS: [&str; 20] = [
+const COMMANDS: [&str; 19] = [
     "begin",
     "end",
     "draw",
@@ -32,7 +32,6 @@ const COMMANDS: [&str; 20] = [
     "shadedraw",
     "clip",
     "foreach",
-    "pic",
     "matrix",
     "tikzset",
     "usetikzlibrary",
@@ -41,9 +40,8 @@ const COMMANDS: [&str; 20] = [
     "legend",
     "pgfmathsetmacro",
 ];
-/// What labels are written with: text, then math. None reads anything.
+/// What labels are written with. None reads anything.
 const TEXT_COMMANDS: &[&str] = &[
-    // Text.
     "textbf",
     "textit",
     "emph",
@@ -53,15 +51,8 @@ const TEXT_COMMANDS: &[&str] = &[
     "textcolor",
     "color",
     "text",
-    "tiny",
     "scriptsize",
-    "footnotesize",
-    "small",
-    "normalsize",
-    "large",
     "Large",
-    "bfseries",
-    "itshape",
     "rmfamily",
     "sffamily",
     "ttfamily",
@@ -69,7 +60,19 @@ const TEXT_COMMANDS: &[&str] = &[
     "newline",
     "quad",
     "qquad",
-    // Math.
+];
+/// Text commands that only set the type, which an option value may also hold.
+const SIZE_COMMANDS: [&str; 7] = [
+    "tiny",
+    "footnotesize",
+    "small",
+    "normalsize",
+    "large",
+    "bfseries",
+    "itshape",
+];
+/// Math, which an option value may also hold between `$`.
+const MATH_COMMANDS: &[&str] = &[
     "mathrm",
     "mathbf",
     "mathit",
@@ -193,8 +196,11 @@ const BUILT_IN_VARIABLES: [&str; 4] = ["x", "y", "n", "p"];
 /// The only characters that may follow a backslash besides letters.
 const SYMBOLS: &str = "\\,;!{}$&";
 const ENVIRONMENTS: [&str; 4] = ["tikzpicture", "scope", "axis", "pgfonlayer"];
-/// Option keys that read a file or write one, refused wherever the word stands.
-const FILE_KEYS: [&str; 5] = ["table", "file", "image", "graphics", "external"];
+/// Option keys that read a file or write one, and pics, whose braces hold keys.
+/// Refused wherever the word stands.
+const REFUSED_WORDS: [&str; 7] = [
+    "table", "file", "image", "graphics", "external", "pic", "pics",
+];
 /// What `plot file` reads with. TikZ expands macros while it reads a path, so
 /// variables could spell those words where [`check_source`] cannot see them.
 const NO_PLOT_FILES: &str = "\\def\\pgfplotxyfile#1{}\n\\def\\pgfplotxyzfile#1{}\n";
@@ -272,14 +278,19 @@ fn find(env: &DiagramEnv) -> Result<Toolchain, DiagramError> {
 }
 
 /// xelatex, or latex without it, and dvisvgm.
-/// Lets through only TikZ made of known commands. The source comes from whatever
-/// document was opened, TeX is a whole programming language, and on Windows a
-/// file name such as `//host/share` contacts that host and offers it the user's
-/// credentials.
+/// Lets through only TikZ made of known commands.
 ///
-/// The source is read as TeX would split it, without expanding anything. So that
-/// nothing can be put together while TeX runs, variables have fixed names and
-/// plain values, and no macro may stand where options are read.
+/// **Best effort, not a security boundary.** TeX is a whole programming language
+/// and this does not expand it, so it cannot show that a source is harmless.
+/// The boundary is the user's consent: [`render_job`](super::render_job) runs no
+/// TikZ without it. This scanner and the `openin_any=p` of [`restricted`] are
+/// further defence, because the source comes from whatever document was opened,
+/// and on Windows a file name such as `//host/share` contacts that host and
+/// offers it the user's credentials.
+///
+/// The source is read as TeX would split it. So that little can be put together
+/// while TeX runs, variables have fixed names and plain values, and where
+/// options are read a macro may only set the type or write math.
 fn check_source(source: &str) -> Result<(), DiagramError> {
     let mut bound: Vec<&str> = Vec::new();
     // The brackets and braces that are open: `[`, `{`, or `o` for the braces
@@ -288,6 +299,10 @@ fn check_source(source: &str) -> Result<(), DiagramError> {
     let mut options_follow = false;
     // Up to here the text is plain coordinate math within options.
     let mut math_end = 0;
+    // Up to here it is a `$...$` formula that is an option's value.
+    let mut formula_end = 0;
+    // Up to here it is the head of a loop, where `/\` separates variables.
+    let mut head_end = 0;
     let mut at = 0;
     while let Some(next) = source[at..].chars().next() {
         let rest = &source[at..];
@@ -297,15 +312,21 @@ fn check_source(source: &str) -> Result<(), DiagramError> {
                 return Err(refused(token));
             }
         }
-        if names_a_host(rest) {
+        if rest.starts_with("//") {
             return Err(refused("//"));
+        }
+        // What follows could supply the second slash of a host name.
+        if rest.starts_with("/{") || (rest.starts_with(r"/\") && at >= head_end) {
+            return Err(refused("/"));
         }
         let in_options = open.iter().any(|&c| c == '[' || c == 'o');
         if let Some(after) = rest.strip_prefix('\\') {
             let (name, after) = split_letters(after);
             let token = &rest[..1 + name.len()];
-            let in_math = at < math_end && VARIABLES.contains(&name);
-            if in_options && !in_math {
+            let admitted = (at < math_end && VARIABLES.contains(&name))
+                || (at < formula_end && MATH_COMMANDS.contains(&name))
+                || (SIZE_COMMANDS.contains(&name) && starts_value(&source[..at]));
+            if in_options && !admitted {
                 // A symbol is named with its character.
                 let length = token.len() + usize::from(name.is_empty());
                 return Err(refused(rest.get(..length).unwrap_or(token)));
@@ -327,7 +348,12 @@ fn check_source(source: &str) -> Result<(), DiagramError> {
                     }
                     options_follow = true;
                 }
-                "foreach" => bound.extend(loop_variables(after)?),
+                "usetikzlibrary" => options_follow = after.trim_start().starts_with('{'),
+                "foreach" => {
+                    let (names, list) = loop_variables(after)?;
+                    bound.extend(names);
+                    head_end = source.len() - list.len();
+                }
                 "pgfmathsetmacro" => bound.push(math_variable(after, &bound)?),
                 _ => {}
             }
@@ -341,12 +367,14 @@ fn check_source(source: &str) -> Result<(), DiagramError> {
         }
         let (word, after) = split_letters(rest);
         if !word.is_empty() {
-            if FILE_KEYS.contains(&word) || (word == "plot" && hides_plot_source(after)) {
+            if REFUSED_WORDS.contains(&word) || (word == "plot" && hides_plot_source(after)) {
                 return Err(refused(word));
             }
             // TikZ also loops without the backslash: `\draw foreach \x in`.
             if word == "foreach" && after.trim_start().starts_with(['\\', '[']) {
-                bound.extend(loop_variables(after)?);
+                let (names, list) = loop_variables(after)?;
+                bound.extend(names);
+                head_end = source.len() - list.len();
             }
             at += word.len();
             continue;
@@ -363,6 +391,9 @@ fn check_source(source: &str) -> Result<(), DiagramError> {
                 open.pop();
             }
             '}' => while open.pop() == Some('[') {},
+            '$' if in_options && starts_value(&source[..at]) => {
+                formula_end = formula(rest).map_or(formula_end, |length| at + length);
+            }
             '(' if in_options && at >= math_end => {
                 math_end = coordinate_math(rest).map_or(math_end, |length| at + length);
             }
@@ -371,6 +402,31 @@ fn check_source(source: &str) -> Result<(), DiagramError> {
         at += next.len_utf8();
     }
     Ok(())
+}
+
+/// Whether an option value starts after `before`: only spaces, braces and type
+/// commands follow the `=`.
+fn starts_value(before: &str) -> bool {
+    let mut before = before;
+    loop {
+        before = before.trim_end();
+        if let Some(rest) = before.strip_suffix('{') {
+            before = rest;
+            continue;
+        }
+        let rest = before.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        match rest.strip_suffix('\\') {
+            Some(shorter) if SIZE_COMMANDS.contains(&&before[rest.len()..]) => before = shorter,
+            _ => return before.ends_with('='),
+        }
+    }
+}
+
+/// Where the `$...$` at the start of `text` closes, if nothing in it could end
+/// the value and start a key.
+fn formula(text: &str) -> Option<usize> {
+    let (inside, _) = text.strip_prefix('$')?.split_once('$')?;
+    (!inside.contains([',', '=', '[', ']'])).then_some(inside.len() + 1)
 }
 
 fn refused(token: &str) -> DiagramError {
@@ -388,7 +444,9 @@ fn split_letters(text: &str) -> (&str, &str) {
 }
 
 fn is_command(name: &str) -> bool {
-    COMMANDS.contains(&name) || TEXT_COMMANDS.contains(&name)
+    [&COMMANDS[..], TEXT_COMMANDS, &SIZE_COMMANDS, MATH_COMMANDS]
+        .iter()
+        .any(|list| list.contains(&name))
 }
 
 /// The variable written at the start of `text`, and what follows it.
@@ -402,8 +460,8 @@ fn variable(text: &str) -> Option<Result<(&str, &str), DiagramError>> {
 }
 
 /// The variables of `\foreach`, whose list must be written out with plain
-/// values. `after` is what follows the word.
-fn loop_variables(after: &str) -> Result<Vec<&str>, DiagramError> {
+/// values, and what follows them. `after` is what follows the word.
+fn loop_variables(after: &str) -> Result<(Vec<&str>, &str), DiagramError> {
     let malformed = || refused(r"\foreach");
     let mut rest = skip_options(after);
     let mut names = Vec::new();
@@ -416,24 +474,24 @@ fn loop_variables(after: &str) -> Result<Vec<&str>, DiagramError> {
             None => break,
         }
     }
+    let head_rest = rest;
     let rest = skip_options(rest)
         .strip_prefix("in")
         .ok_or_else(malformed)?;
     let list = rest.trim_start().strip_prefix('{').ok_or_else(malformed)?;
     let (list, _) = list.split_once('}').ok_or_else(malformed)?;
     check_list(list, names.len())?;
-    Ok(names)
+    Ok((names, head_rest))
 }
 
-/// Each item holds one value for each variable, separated by `/`. A value is a
-/// number or a word, so no value can be part of a path.
+/// Each item holds one value for each variable, separated by `/`. A value is one
+/// number or word, so it can neither be part of a path nor spell several words.
 fn check_list(list: &str, variables: usize) -> Result<(), DiagramError> {
     let plain = |value: &str| {
-        let value = value.trim();
         !value.is_empty()
             && value
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c.is_whitespace() || ".+-".contains(c))
+                .all(|c| c.is_ascii_alphanumeric() || ".+-".contains(c))
     };
     for item in list.split(',').map(str::trim) {
         let mut values = item.split('/');
@@ -513,13 +571,6 @@ fn coordinate_math(text: &str) -> Option<usize> {
     Some(inside.len() + 2)
 }
 
-/// `//host`.
-fn names_a_host(text: &str) -> bool {
-    text.strip_prefix("//")
-        .and_then(|host| host.chars().next())
-        .is_some_and(|c| c.is_alphanumeric() || "._-?$[".contains(c))
-}
-
 /// `\begin` and `\end` take one of the environments, written out.
 fn check_environment(command: &str, after: &str) -> Result<(), DiagramError> {
     match group(after.trim_start(), '{', '}') {
@@ -560,10 +611,10 @@ fn plots_in_place(after: &str) -> bool {
     let after = after.trim_start_matches(|c: char| c.is_whitespace() || "3+*".contains(c));
     let source = skip_options(after);
     let word = split_letters(source).0;
-    // A file key is let through here so that the refusal names it.
+    // A refused word is let through here so that the refusal names it.
     source.starts_with(['{', '(', ';'])
         || ["coordinates", "expression"].contains(&word)
-        || FILE_KEYS.contains(&word)
+        || REFUSED_WORDS.contains(&word)
 }
 
 /// The same for TikZ's `plot`, a word that also occurs in ordinary labels: only a
@@ -1085,7 +1136,8 @@ mod tests {
     fn source_outside_the_allowlist_is_refused() {
         for (source, token) in [
             // The bypasses of the deny list.
-            ("\\draw (0,0); //%\nattacker/share", "%"),
+            ("\\draw (0,0); //%\nattacker/share", "//"),
+            (r"\draw (0,0); % why", "%"),
             (r"\UseName{input}{x}", r"\UseName"),
             (r"\def\n{input}\begin{\n}{x}", r"\def"),
             (r"\VerbatimInput{x}", r"\VerbatimInput"),
@@ -1139,7 +1191,7 @@ mod tests {
             r"\node[box, align=center] (a) {\small\textbf{中文}\\\textit{x} \emph{y} \footnotesize z};",
             r"\node at (a) {$\alpha\,\beta\; \Omega \{ \} \$ \& \! \frac{1}{2} \to \infty$ and/or a plot of it, for each one};",
             r"\fill (0,0) circle (1pt); \filldraw (1,0) rectangle (2,1); \shade (0,0) rectangle (1,1); \shadedraw (0,0) circle (1); \clip (0,0) rectangle (3,3);",
-            r"\path (a) edge (b); \coordinate (c) at ($(a)!0.5!(b)$); \matrix[matrix of nodes] {a & b \\[2mm]}; \pic {angle=a--c--b};",
+            r"\path (a) edge (b); \coordinate (c) at ($(a)!0.5!(b)$); \matrix[matrix of nodes] {a & b \\[2mm]};",
             r"\begin{scope}[shift={(1,0)}] \begin{pgfonlayer}{background} \draw (0,0) -- (1,1); \end{pgfonlayer} \end{scope}",
             r"\foreach \x in {0,...,5} \draw (\x,0) -- (\x,1);",
             r"\foreach \x in {-1.5, +2, a1} { \node at (\x,0) {$\x$}; }",
@@ -1199,9 +1251,7 @@ mod tests {
             (r"\pgfmathsetmacro\h{\pi}", r"\pi"),
             (r"\pgfmathsetmacro\h 1", r"\pgfmathsetmacro"),
             // No macros where options are read.
-            (r"\node[font=\small] {};", r"\small"),
             (r"\foreach \x [count=\n] in {1} {}", r"\n"),
-            (r"\begin{axis}[xlabel=$\alpha$]\end{axis}", r"\alpha"),
             (r"\foreach \e in {1} \tikzset{gra\e phics}", r"\e"),
             (r"\foreach \e in {1} \pgfplotsset{ta\e ble}", r"\e"),
             (r"\tikzset\x", r"\tikzset"),
@@ -1211,6 +1261,66 @@ mod tests {
                 r"\foreach \e in {1} \node[a={(}, gra\e phics, b={)}] {};",
                 r"\e",
             ),
+        ] {
+            assert_eq!(check_source(source), Err(refused(token)), "{source}");
+        }
+    }
+
+    #[test]
+    fn slashes_pics_and_spaced_values_are_refused() {
+        for (source, token) in [
+            // A host written around the check.
+            (r"\node{//\z};", "//"),
+            (r"\node{//{attacker}};", "//"),
+            (r"\draw (0,0) // (1,1);", "//"),
+            (r"\node{/{}/attacker};", "/"),
+            (r"\node{/\z};", "/"),
+            (r"\foreach [a=/{}] \x in {1} {}", "/"),
+            // Pics hold option keys in braces.
+            (r"\pic {angle=a--c--b};", r"\pic"),
+            (r"\draw pic {x};", "pic"),
+            (r"\path (0,0) pic[red] {x};", "pic"),
+            (r"\tikzset{pics/a/.style={}}", "pics"),
+            // Values that would spell several words.
+            (r"\foreach \s in {ot gra} {}", "ot gra"),
+            (r"\foreach \x/\y in {1 /2} {}", "1 /2"),
+            ("\\foreach \\x in {a\nb} {}", "a\nb"),
+        ] {
+            assert_eq!(check_source(source), Err(refused(token)), "{source}");
+        }
+    }
+
+    #[test]
+    fn option_values_may_set_type_and_write_math() {
+        for source in [
+            r"\node[font=\small] {};",
+            r"\node[font=\small\bfseries, draw] {};",
+            r"\node[font = {\footnotesize \itshape}] {};",
+            r"\tikzset{a/.style={font=\large}, b/.style={font=\normalsize\tiny}}",
+            r"\node[label=$\alpha$] {};",
+            r"\begin{axis}[xlabel={$t_\alpha$}, ylabel=$\frac{1}{2}$]\end{axis}",
+            r"\foreach \n/\a in {1/a, 2/b} \node (\n) {\a};",
+            r"\pgfmathsetmacro\h{4} \pgfmathsetmacro\w{\h/2}",
+        ] {
+            assert!(
+                check_source(source).is_ok(),
+                "{source}: {:?}",
+                check_source(source)
+            );
+        }
+        for (source, token) in [
+            // Anywhere but at the start of a value, a macro could split a key.
+            (r"\node[gra\small phics=x] {};", r"\small"),
+            (r"\node[gra{\small phics}=x] {};", r"\small"),
+            (r"\node[\small] {};", r"\small"),
+            (r"\tikzset{gra\small phics}", r"\small"),
+            (r"\node[x=$, gra\alpha phics=$] {};", r"\alpha"),
+            (r"\node[label=\alpha] {};", r"\alpha"),
+            // Nothing else is admitted this way.
+            (r"\node[font=\input] {};", r"\input"),
+            (r"\node[label=$\input{x}$] {};", r"\input"),
+            (r"\foreach \e in {1} \node[font=\e] {};", r"\e"),
+            (r"\foreach \e in {1} \node[label=$\e$] {};", r"\e"),
         ] {
             assert_eq!(check_source(source), Err(refused(token)), "{source}");
         }
