@@ -19,9 +19,18 @@ use cache::Cache;
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum DiagramError {
-    MissingTool { tool: String, hint: String },
-    Failed { message: String },
-    Timeout { secs: u64 },
+    MissingTool {
+        tool: String,
+        hint: String,
+    },
+    Failed {
+        message: String,
+    },
+    Timeout {
+        secs: u64,
+    },
+    /// TikZ runs TeX, which the user has not agreed to for this document.
+    ConsentRequired,
 }
 
 impl DiagramError {
@@ -56,10 +65,15 @@ pub struct DiagramEnv {
     pub settings: Settings,
     pub doc_dir: PathBuf,
     pub cache: Cache,
+    /// Whether the user agreed to run TeX for this document.
+    pub tikz_allowed: bool,
 }
 
 /// Returns sanitized SVG.
 pub fn render_job(job: &DiagramJob, env: &DiagramEnv) -> Result<String, DiagramError> {
+    if matches!(job.kind, DiagramKind::Tikz) && !env.tikz_allowed {
+        return Err(DiagramError::ConsentRequired);
+    }
     let kind = match job.kind {
         DiagramKind::PlantUml => "plantuml",
         DiagramKind::D2 => "d2",
@@ -112,6 +126,7 @@ mod tests {
             settings: Settings::default(),
             doc_dir: std::env::temp_dir(),
             cache: Cache::new(None),
+            tikz_allowed: false,
         }
     }
 
@@ -198,6 +213,22 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn tikz_needs_consent_before_anything_else() {
+        let env = env();
+        // Neither a scan, a search for TeX nor the cache may answer first.
+        for source in [r"\draw (0,0)--(1,1);", r"\input{x}"] {
+            assert_eq!(
+                render_job(&job(DiagramKind::Tikz, source), &env),
+                Err(DiagramError::ConsentRequired)
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&DiagramError::ConsentRequired).unwrap(),
+            r#"{"type":"consentRequired"}"#
+        );
     }
 
     #[test]

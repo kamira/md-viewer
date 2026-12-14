@@ -28,6 +28,8 @@ pub struct Settings {
     pub toc_visible: bool,
     /// Newest first, at most 10.
     pub recent_files: Vec<String>,
+    /// Documents whose TikZ may always run.
+    pub tikz_trusted_docs: Vec<String>,
 }
 
 impl Default for Settings {
@@ -41,6 +43,7 @@ impl Default for Settings {
             toc_width: 220,
             toc_visible: true,
             recent_files: Vec::new(),
+            tikz_trusted_docs: Vec::new(),
         }
     }
 }
@@ -130,6 +133,34 @@ pub fn push_recent(s: &mut Settings, path: &str) {
     s.recent_files.truncate(MAX_RECENT_FILES);
 }
 
+/// Whether the user chose to always run the TikZ of the document at `doc`, an
+/// absolute path.
+pub fn is_tikz_trusted(s: &Settings, doc: &Path) -> bool {
+    let doc = comparable(doc);
+    s.tikz_trusted_docs
+        .iter()
+        .any(|trusted| comparable(Path::new(trusted)) == doc)
+}
+
+/// Remembers that the TikZ of `doc` may always run. A path that is not Unicode
+/// cannot be written to the settings file and is not remembered.
+pub fn trust_tikz(s: &mut Settings, doc: &Path) {
+    if let Some(path) = doc.to_str()
+        && !is_tikz_trusted(s, doc)
+    {
+        s.tikz_trusted_docs.push(path.to_string());
+    }
+}
+
+/// Windows file names ignore case. Comparing paths, not text, also treats both
+/// slashes alike there.
+fn comparable(path: &Path) -> PathBuf {
+    match path.to_str() {
+        Some(text) if cfg!(windows) => text.to_lowercase().into(),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Finds an external tool: the configured file, then the environment
 /// (`JAVA_HOME`, `PLANTUML_JAR`), then `path_lookup` with the executable name.
 /// plantuml.jar is not an executable, so it is never looked up.
@@ -191,6 +222,7 @@ mod tests {
         assert_eq!(s.toc_width, 220);
         assert!(s.toc_visible);
         assert!(s.recent_files.is_empty());
+        assert!(s.tikz_trusted_docs.is_empty());
     }
 
     fn touch(path: &Path) -> PathBuf {
@@ -456,6 +488,37 @@ mod tests {
             *slot = Some(configured.clone());
             assert_eq!(locate(tool, &s, &no_env, &lookup), Some(configured));
         }
+    }
+
+    #[test]
+    fn tikz_trust_is_per_document() {
+        let mut s = Settings::default();
+        let doc = Path::new(r"D:\我的 文件\a.md");
+        assert!(!is_tikz_trusted(&s, doc));
+
+        trust_tikz(&mut s, doc);
+        trust_tikz(&mut s, doc);
+        assert!(is_tikz_trusted(&s, doc));
+        assert_eq!(s.tikz_trusted_docs, [r"D:\我的 文件\a.md"]);
+        for other in [
+            r"D:\我的 文件\b.md",
+            r"D:\我的 文件",
+            r"D:\我的 文件\a.md.bak",
+        ] {
+            assert!(!is_tikz_trusted(&s, Path::new(other)), "{other}");
+        }
+    }
+
+    /// Windows file names ignore case, and either slash separates them.
+    #[cfg(windows)]
+    #[test]
+    fn tikz_trust_ignores_case_and_slash_direction() {
+        let mut s = Settings::default();
+        trust_tikz(&mut s, Path::new(r"D:\Docs\Ärger.md"));
+        let same = Path::new("d:/docs/äRGER.MD");
+        assert!(is_tikz_trusted(&s, same));
+        trust_tikz(&mut s, same);
+        assert_eq!(s.tikz_trusted_docs.len(), 1);
     }
 
     #[test]

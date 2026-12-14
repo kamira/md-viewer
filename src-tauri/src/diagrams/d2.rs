@@ -78,6 +78,7 @@ mod tests {
             },
             doc_dir: dir.path().to_path_buf(),
             cache: Cache::new(None),
+            tikz_allowed: false,
         };
         let job = DiagramJob {
             id: "dg-0".into(),
@@ -128,6 +129,7 @@ mod tests {
             },
             doc_dir: dir.path().to_path_buf(),
             cache: Cache::new(None),
+            tikz_allowed: false,
         };
         let job = DiagramJob {
             id: "dg-0".into(),
@@ -156,6 +158,7 @@ mod tests {
             settings,
             doc_dir: std::env::temp_dir(),
             cache: Cache::new(None),
+            tikz_allowed: false,
         };
         let svg = render_d2("x -> y", &env).unwrap();
         assert!(svg.contains("<svg"), "{svg}");

@@ -194,6 +194,7 @@ mod tests {
             },
             doc_dir: dir.to_path_buf(),
             cache: Cache::new(None),
+            tikz_allowed: false,
         }
     }
 
@@ -286,6 +287,7 @@ mod tests {
             settings,
             doc_dir: std::env::temp_dir(),
             cache: Cache::new(None),
+            tikz_allowed: false,
         })
     }
 

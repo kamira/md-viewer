@@ -13,68 +13,184 @@ const PICTURE: &str = r"\begin{tikzpicture}";
 /// Without this pgf draws with PDF specials under xelatex and PostScript under
 /// latex, neither of which dvisvgm turns into lines without help.
 const DRIVER: &str = "\\def\\pgfsysdriver{pgfsys-dvisvgm.def}\n";
-const REFUSED: &str = "TikZ 原始碼含不允許的檔案存取指令";
-/// Control words that open a file, or that can spell one that does.
-const FORBIDDEN_COMMANDS: [&str; 45] = [
-    // Read or write a file.
-    "input",
-    "include",
-    "InputIfFileExists",
-    "IfFileExists",
-    "openin",
-    "openout",
-    "read",
-    "readline",
-    "verbatiminput",
-    "lstinputlisting",
-    "csvreader",
-    "csvautotabular",
-    "filesize",
-    "filedump",
-    "filemoddate",
-    "mdfivesum",
-    "pdffilesize",
-    "pdffiledump",
-    "pdffilemoddate",
-    "pdfmdfivesum",
-    "import",
-    "subimport",
-    "CatchFileDef",
-    "CatchFileEdef",
-    // Load a picture, a table, a font or anything a driver is told to.
-    "includegraphics",
-    "pgfimage",
-    "pgfdeclareimage",
-    "XeTeXpicfile",
-    "XeTeXpdffile",
-    "pgfplotstableread",
-    "pgfplotstabletypeset",
-    "pgfplotstabletypesetfile",
-    "pgfplotxyfile",
-    "pgfplotxyzfile",
-    "pdfximage",
-    "font",
-    "special",
-    // Build a command name that is not written out.
-    "catcode",
-    "csname",
-    "string",
-    "scantokens",
-    "makeatletter",
-    "ExplSyntaxOn",
-    "lowercase",
-    "uppercase",
-];
-/// Commands whose argument is a file name; only a bare name is allowed.
-const LOADERS: [&str; 7] = [
-    "usepackage",
-    "RequirePackage",
-    "documentclass",
-    "LoadClass",
+const REFUSED: &str = "TikZ 原始碼含不允許的指令：";
+
+// Everything a document may use. A control sequence that is not listed here,
+// is not one letter and is not a variable of the document's own is refused.
+
+/// Drawing commands. `\begin` and `\end` only with [`ENVIRONMENTS`].
+const COMMANDS: [&str; 20] = [
+    "begin",
+    "end",
+    "draw",
+    "fill",
+    "filldraw",
+    "path",
+    "node",
+    "coordinate",
+    "shade",
+    "shadedraw",
+    "clip",
+    "foreach",
+    "pic",
+    "matrix",
+    "tikzset",
     "usetikzlibrary",
-    "usepgflibrary",
-    "usepgfplotslibrary",
+    "pgfplotsset",
+    "addplot",
+    "legend",
+    "pgfmathsetmacro",
 ];
+/// What labels are written with: text, then math. None reads anything.
+const TEXT_COMMANDS: &[&str] = &[
+    // Text.
+    "textbf",
+    "textit",
+    "emph",
+    "textrm",
+    "textsf",
+    "texttt",
+    "textcolor",
+    "color",
+    "text",
+    "tiny",
+    "scriptsize",
+    "footnotesize",
+    "small",
+    "normalsize",
+    "large",
+    "Large",
+    "bfseries",
+    "itshape",
+    "rmfamily",
+    "sffamily",
+    "ttfamily",
+    "centering",
+    "newline",
+    "quad",
+    "qquad",
+    // Math.
+    "mathrm",
+    "mathbf",
+    "mathit",
+    "mathcal",
+    "frac",
+    "sqrt",
+    "sum",
+    "prod",
+    "int",
+    "lim",
+    "sin",
+    "cos",
+    "tan",
+    "log",
+    "ln",
+    "exp",
+    "min",
+    "max",
+    "infty",
+    "partial",
+    "nabla",
+    "cdot",
+    "times",
+    "div",
+    "pm",
+    "mp",
+    "leq",
+    "le",
+    "geq",
+    "ge",
+    "neq",
+    "ne",
+    "approx",
+    "equiv",
+    "sim",
+    "to",
+    "rightarrow",
+    "leftarrow",
+    "leftrightarrow",
+    "Rightarrow",
+    "Leftarrow",
+    "Leftrightarrow",
+    "mapsto",
+    "in",
+    "notin",
+    "subset",
+    "cup",
+    "cap",
+    "forall",
+    "exists",
+    "ldots",
+    "cdots",
+    "dots",
+    "vec",
+    "hat",
+    "bar",
+    "tilde",
+    "dot",
+    "ddot",
+    "overline",
+    "underline",
+    "left",
+    "right",
+    "circ",
+    "angle",
+    "perp",
+    "parallel",
+    "prime",
+    "ast",
+    "star",
+    "bullet",
+    // Greek.
+    "alpha",
+    "beta",
+    "gamma",
+    "delta",
+    "epsilon",
+    "varepsilon",
+    "zeta",
+    "eta",
+    "theta",
+    "vartheta",
+    "iota",
+    "kappa",
+    "lambda",
+    "mu",
+    "nu",
+    "xi",
+    "pi",
+    "varpi",
+    "rho",
+    "varrho",
+    "sigma",
+    "varsigma",
+    "tau",
+    "upsilon",
+    "phi",
+    "varphi",
+    "chi",
+    "psi",
+    "omega",
+    "Gamma",
+    "Delta",
+    "Theta",
+    "Lambda",
+    "Xi",
+    "Pi",
+    "Sigma",
+    "Upsilon",
+    "Phi",
+    "Psi",
+    "Omega",
+];
+/// The only characters that may follow a backslash besides letters.
+const SYMBOLS: &str = "\\,;!{}$&";
+const ENVIRONMENTS: [&str; 4] = ["tikzpicture", "scope", "axis", "pgfonlayer"];
+/// Option keys that read a file or write one, refused wherever the word stands.
+const FILE_KEYS: [&str; 5] = ["table", "file", "image", "graphics", "external"];
+/// What `plot file` reads with. TikZ expands macros while it reads a path, so
+/// variables could spell those words where [`check_source`] cannot see them.
+const NO_PLOT_FILES: &str = "\\def\\pgfplotxyfile#1{}\n\\def\\pgfplotxyzfile#1{}\n";
 const MAX_MESSAGE_CHARS: usize = 2000;
 const MAX_SVG_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -149,133 +265,174 @@ fn find(env: &DiagramEnv) -> Result<Toolchain, DiagramError> {
 }
 
 /// xelatex, or latex without it, and dvisvgm.
-/// Refuses TikZ that could make TeX or dvisvgm open a file. The source comes
-/// from whatever document was opened, and on Windows a file name such as
-/// `//host/share` contacts that host and offers it the user's credentials.
+/// Lets through only TikZ made of known commands. The source comes from whatever
+/// document was opened, TeX is a whole programming language, and on Windows a
+/// file name such as `//host/share` contacts that host and offers it the user's
+/// credentials.
 ///
-/// This reads the source as text, without expanding it, so it errs towards
-/// refusing: comments count, and so does a command that only looks harmful.
-fn check_source(source: &str) -> Result<(), DiagramError> {
-    // `^^5c` is a backslash, so any command could be hidden behind it.
-    if source.contains("^^")
-        || names_a_host(source)
-        || has_forbidden_command(source)
-        || has_file_option(source)
-    {
-        return Err(DiagramError::Failed {
-            message: REFUSED.into(),
-        });
+/// The source is read as TeX would split it, without expanding anything. Returns
+/// the variables of more than one letter that it names, which [`compile`] empties
+/// before the source can use them.
+fn check_source(source: &str) -> Result<Vec<&str>, DiagramError> {
+    let mut bound = Vec::new();
+    // Inside `\foreach ... in`: how deep in brackets and braces.
+    let mut header: Option<usize> = None;
+    let mut at = 0;
+    while let Some(next) = source[at..].chars().next() {
+        let rest = &source[at..];
+        // A comment hides what follows from a reader, and `^^5c` is a backslash.
+        for token in ["%", "^^"] {
+            if rest.starts_with(token) {
+                return Err(refused(token));
+            }
+        }
+        if names_a_host(rest) {
+            return Err(refused("//"));
+        }
+        if let Some(after) = rest.strip_prefix('\\') {
+            let (name, after) = split_letters(after);
+            if name.is_empty() {
+                match after.chars().next() {
+                    Some(symbol) if SYMBOLS.contains(symbol) => at += 1 + symbol.len_utf8(),
+                    other => return Err(refused(&format!("\\{}", other.unwrap_or(' ')))),
+                }
+                continue;
+            }
+            let token = &rest[..1 + name.len()];
+            match name {
+                "begin" | "end" => check_environment(token, after)?,
+                "usetikzlibrary" if !names_libraries(after) => return Err(refused(token)),
+                "addplot" if !plots_in_place(after) => return Err(refused(token)),
+                "foreach" => header = Some(0),
+                "pgfmathsetmacro" => {
+                    let target = after.trim_start();
+                    let target = target.strip_prefix('{').unwrap_or(target).trim_start();
+                    if let Some(target) = target.strip_prefix('\\') {
+                        bind(&mut bound, split_letters(target).0)?;
+                    }
+                }
+                _ => {}
+            }
+            if !is_allowed(name) && !bound.contains(&name) {
+                if header.is_none() {
+                    return Err(refused(token));
+                }
+                bind(&mut bound, name)?;
+            }
+            at += token.len();
+            continue;
+        }
+        let (word, after) = split_letters(rest);
+        if !word.is_empty() {
+            if FILE_KEYS.contains(&word) || (word == "plot" && hides_plot_source(after)) {
+                return Err(refused(word));
+            }
+            if word == "in" && header == Some(0) {
+                header = None;
+            }
+            at += word.len();
+            continue;
+        }
+        if let Some(depth) = header.as_mut() {
+            match next {
+                '[' | '{' => *depth += 1,
+                ']' | '}' => *depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        at += next.len_utf8();
+    }
+    Ok(bound)
+}
+
+fn refused(token: &str) -> DiagramError {
+    DiagramError::Failed {
+        message: format!("{REFUSED}{token}"),
+    }
+}
+
+/// The ASCII letters at the start of `text`, and what follows them.
+fn split_letters(text: &str) -> (&str, &str) {
+    let end = text
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(text.len());
+    text.split_at(end)
+}
+
+fn is_allowed(name: &str) -> bool {
+    name.len() == 1 || COMMANDS.contains(&name) || TEXT_COMMANDS.contains(&name)
+}
+
+/// Records a variable the source defines. [`compile`] empties it with `\def`, so
+/// `def` itself cannot be one.
+fn bind<'a>(bound: &mut Vec<&'a str>, name: &'a str) -> Result<(), DiagramError> {
+    if name == "def" {
+        return Err(refused(r"\def"));
+    }
+    if !name.is_empty() && !is_allowed(name) && !bound.contains(&name) {
+        bound.push(name);
     }
     Ok(())
 }
 
-/// `//host`, or `\\host\share`.
-fn names_a_host(source: &str) -> bool {
-    let in_host = |c: char| c.is_alphanumeric() || "._-?$".contains(c);
-    let slashes = source.match_indices("//").any(|(at, _)| {
-        let next = source[at + 2..].chars().next();
-        next.is_some_and(|c| in_host(c) || c == '[')
-    });
-    // A lone `\\` is a line break; a path goes on with a single backslash.
-    let backslashes = source.match_indices(r"\\").any(|(at, _)| {
-        let rest = &source[at + 2..];
-        let share = rest.trim_start_matches(in_host);
-        share.len() < rest.len()
-            && share
-                .strip_prefix('\\')
-                .is_some_and(|share| share.starts_with(|c: char| c.is_alphanumeric()))
-    });
-    slashes || backslashes
+/// `//host`.
+fn names_a_host(text: &str) -> bool {
+    text.strip_prefix("//")
+        .and_then(|host| host.chars().next())
+        .is_some_and(|c| c.is_alphanumeric() || "._-?$[".contains(c))
 }
 
-fn has_forbidden_command(source: &str) -> bool {
-    let mut rest = source;
-    while let Some(at) = rest.find('\\') {
-        rest = &rest[at + 1..];
-        let end = rest
-            .find(|c: char| !c.is_ascii_alphabetic())
-            .unwrap_or(rest.len());
-        if end == 0 {
-            // A control symbol such as `\\` takes the next character with it.
-            let mut chars = rest.chars();
-            chars.next();
-            rest = chars.as_str();
-            continue;
+/// `\begin` and `\end` take one of the environments, written out.
+fn check_environment(command: &str, after: &str) -> Result<(), DiagramError> {
+    match group(after.trim_start(), '{', '}') {
+        Some((name, _)) if ENVIRONMENTS.contains(&name) => Ok(()),
+        Some((name, _)) if name.chars().all(|c| c.is_ascii_alphabetic()) => {
+            Err(refused(&format!("{command}{{{name}}}")))
         }
-        let (name, after) = rest.split_at(end);
-        rest = after;
-        if FORBIDDEN_COMMANDS.contains(&name)
-            || (LOADERS.contains(&name) && !loads_a_bare_name(name, after))
-            || (name == "begin" && begins_a_file_command(after))
-        {
-            return true;
-        }
+        _ => Err(refused(command)),
     }
-    false
 }
 
-/// `\begin{input}` runs `\input`.
-fn begins_a_file_command(after: &str) -> bool {
-    skip_blank(after)
-        .strip_prefix('{')
-        .and_then(|group| group.split_once('}'))
-        .is_some_and(|(name, _)| {
-            let name = name.trim().trim_start_matches('@').trim_end_matches('*');
-            name == "filecontents" || FORBIDDEN_COMMANDS.contains(&name)
+/// Library names written out, none of them a path.
+fn names_libraries(after: &str) -> bool {
+    let after = after.trim_start();
+    group(after, '{', '}')
+        .or_else(|| group(after, '[', ']'))
+        .is_some_and(|(names, _)| {
+            names
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c.is_whitespace() || ".,_-".contains(c))
         })
 }
 
-/// Whether the argument of a loading command is written out and is no path.
-fn loads_a_bare_name(command: &str, after: &str) -> bool {
-    let bare = |name: &str| !name.contains(['/', '\\', ':']);
-    let mut rest = skip_blank(after);
-    if let Some((inside, after)) = group(rest, '[', ']') {
-        // `\usetikzlibrary[...]` names libraries; elsewhere these are options.
-        if command.starts_with("use") && command.ends_with("library") {
-            return bare(inside);
-        }
-        rest = skip_blank(after);
-    }
-    group(rest, '{', '}').is_some_and(|(name, _)| bare(name))
-}
-
-/// A `table`, `file` or `graphics` plot option that names a file. Only `table`
-/// also takes data written out in place, which has several lines or rows.
-fn has_file_option(source: &str) -> bool {
-    ["table", "file", "graphics"].iter().any(|word| {
-        source.match_indices(word).any(|(at, _)| {
-            let before = source[..at].chars().next_back();
-            let after = &source[at + word.len()..];
-            if before.is_some_and(|c| c.is_alphabetic() || c == '\\')
-                || after.starts_with(|c: char| c.is_alphabetic())
-            {
-                return false;
-            }
-            let mut rest = skip_blank(after);
-            if let Some((_, after)) = group(rest, '[', ']') {
-                rest = skip_blank(after);
-            }
-            if let Some(name) = rest.strip_prefix('\\') {
-                // A macro holding the name; `\\` only ends a line of text.
-                return name.starts_with(|c: char| c.is_ascii_alphabetic());
-            }
-            group(rest, '{', '}').is_some_and(|(data, _)| {
-                let data = data.trim();
-                *word != "table" || (!data.contains('\n') && !data.contains(r"\\"))
-            })
-        })
-    })
-}
-
-/// Skips spaces, line ends and comments.
-fn skip_blank(mut text: &str) -> &str {
+/// Skips the `[...]` lists at the start of `text`.
+fn skip_options(mut text: &str) -> &str {
     loop {
         text = text.trim_start();
-        let Some(comment) = text.strip_prefix('%') else {
-            return text;
-        };
-        text = comment.split_once('\n').map_or("", |(_, rest)| rest);
+        match group(text, '[', ']') {
+            Some((_, after)) => text = after,
+            None => return text,
+        }
     }
+}
+
+/// Whether what follows `\addplot` is math or coordinates written there, and not
+/// a word or macro that could turn out to read a file.
+fn plots_in_place(after: &str) -> bool {
+    let after = after.trim_start_matches(|c: char| c.is_whitespace() || "3+*".contains(c));
+    let source = skip_options(after);
+    let word = split_letters(source).0;
+    // A file key is let through here so that the refusal names it.
+    source.starts_with(['{', '(', ';'])
+        || ["coordinates", "expression"].contains(&word)
+        || FILE_KEYS.contains(&word)
+}
+
+/// The same for TikZ's `plot`, a word that also occurs in ordinary labels: only a
+/// macro, alone or after some letters, is refused.
+fn hides_plot_source(after: &str) -> bool {
+    let (_, rest) = split_letters(skip_options(after));
+    rest.trim_start().starts_with('\\')
 }
 
 /// What is between `open` at the start of `text` and its matching `close`, and
@@ -343,8 +500,18 @@ fn compile(tools: &Toolchain, source: &str, settings: &Settings) -> Result<Strin
     };
     let cjk_font = cjk_font.filter(|font| !font.is_empty());
 
+    // Outside its loop or group a variable has its old meaning, which may be a
+    // command that reads files. Emptying the name first removes that meaning.
+    let mut doc = split_tikz(source);
+    let emptied: String = check_source(source)?
+        .iter()
+        .map(|name| format!("\\def\\{name}{{}}\n"))
+        .collect();
+    doc.preamble
+        .insert_str(0, &format!("{NO_PLOT_FILES}{emptied}"));
+
     let dir = tempfile::TempDir::new().map_err(failed)?;
-    let document = wrap_tikz(&split_tikz(source), cjk_font);
+    let document = wrap_tikz(&doc, cjk_font);
     fs::write(dir.path().join("doc.tex"), format!("{DRIVER}{document}")).map_err(failed)?;
 
     let mut tex = restricted(&tools.tex);
@@ -611,6 +778,7 @@ mod tests {
                 },
                 doc_dir: self.dir.path().to_path_buf(),
                 cache: Cache::new(None),
+                tikz_allowed: true,
             }
         }
 
@@ -646,7 +814,10 @@ mod tests {
             fake.args("dvisvgm"),
             ["--no-fonts", "--exact-bbox", "doc.xdv", "-o", "doc.svg"]
         );
-        let wrapped = wrap_tikz(&split_tikz(PICTURE), Some("Microsoft JhengHei"));
+        // TikZ's own file reader is switched off ahead of everything.
+        let mut doc = split_tikz(PICTURE);
+        doc.preamble = "\\def\\pgfplotxyfile#1{}\n\\def\\pgfplotxyzfile#1{}\n".into();
+        let wrapped = wrap_tikz(&doc, Some("Microsoft JhengHei"));
         assert_eq!(
             fake.read("seen.tex"),
             format!("\\def\\pgfsysdriver{{pgfsys-dvisvgm.def}}\n{wrapped}")
@@ -773,100 +944,105 @@ mod tests {
         );
     }
 
-    const REFUSED: &str = "TikZ 原始碼含不允許的檔案存取指令";
-
-    fn refused() -> DiagramError {
+    fn refused(token: &str) -> DiagramError {
         DiagramError::Failed {
-            message: REFUSED.into(),
+            message: format!("TikZ 原始碼含不允許的指令：{token}"),
         }
     }
 
     #[test]
-    fn source_that_names_files_is_refused() {
-        for source in [
-            r"\input{//attacker/share/x}",
-            r"\input {secret}",
-            r"\input\jobname",
-            r"\include{x}",
-            r"\InputIfFileExists{x}{}{}",
-            r"\IfFileExists{x}{}{}",
-            r"\openin1=x",
-            r"\openout1=x",
-            r"\read1 to \x",
-            r"\readline1 to \x",
-            r"\node{\includegraphics[width=1cm]{a.png}};",
-            r"\pgfplotstableread{a.dat}\t",
-            r"\pgfplotstabletypeset{a.dat}",
-            r"\pgfimage{a}",
-            r"\pgfdeclareimage{a}{b}",
-            r"\usepackage{../evil}",
-            r"\usepackage{C:/evil}",
-            r"\usepackage [x] {dir\evil}",
-            "\\usepackage% why\n{a/b}",
-            r"\usepackage\name",
-            r"\RequirePackage{a/b}",
-            r"\usetikzlibrary{a/b}",
-            r"\usetikzlibrary[a/b]",
-            r"\usepgfplotslibrary{a/b}",
-            r"\catcode`\|=0",
-            r"\csname input\endcsname{x}",
-            r"\string\x",
-            r"^^5cinput{x}",
-            r"\scantokens{x}",
-            r"\makeatletter\@input{x}",
-            r"\ExplSyntaxOn",
-            r"\begin{input}{x}\end{input}",
-            r"\begin {@@input}x",
-            r"\begin{filecontents}{x}\end{filecontents}",
-            r"\font\f=x",
-            r"\special{psfile=x}",
-            r"\XeTeXpicfile x",
-            r"\XeTeXpdffile x",
-            r"\message{\filesize{x}}",
-            r"\addplot table {a.dat};",
-            r"\addplot table[col sep=comma] {C:/Users/me/a.csv};",
-            "\\addplot table [x={a}]\n  {a.dat};",
-            r"\addplot table {\name};",
-            r"\addplot table \name;",
-            r"\addplot3 file {a.dat};",
-            "\\draw plot file {my\ndata.dat};",
-            "\\addplot graphics {my\npicture.png};",
-            r"\pgfplotxyfile{a.dat}",
-            r"\pgfplotxyzfile{a.dat}",
-            r"\message{\pdffilesize{x}}",
-            r"\message{\pdffiledump length 9{x}}",
-            r"\import{dir/}{x}",
-            r"\subimport{dir}{x}",
-            r"\CatchFileDef\x{x}{}",
-            r"\draw plot[smooth] file {a.table};",
-            r"\addplot graphics[xmin=0] {a.png};",
-            r"\node{//host/share};",
-            r"\node{//192.168.0.1/x};",
-            r"\node{//?/UNC/host/x};",
-            r"\node{\\host\share\x};",
-            r"\node{\\?\UNC\host};",
+    fn source_outside_the_allowlist_is_refused() {
+        for (source, token) in [
+            // The bypasses of the deny list.
+            ("\\draw (0,0); //%\nattacker/share", "%"),
+            (r"\UseName{input}{x}", r"\UseName"),
+            (r"\def\n{input}\begin{\n}{x}", r"\def"),
+            (r"\VerbatimInput{x}", r"\VerbatimInput"),
+            (r"\includepdf{x}", r"\includepdf"),
+            (r"\setmainfont[Path=x/]{f}", r"\setmainfont"),
+            // Other ways to name a file or a host.
+            (r"\input{x}", r"\input"),
+            (r"^^5cinput{x}", "^^"),
+            (r"\node{//host/share};", "//"),
+            (r"\includegraphics{a.png}", r"\includegraphics"),
+            (r"\csname input\endcsname", r"\csname"),
+            (r"\usepackage{pgfplots}", r"\usepackage"),
+            (r"\addplot table {a.dat};", "table"),
+            (r"\addplot3 file {a.dat};", "file"),
+            (r"\draw plot file {a};", "file"),
+            (r"\addplot graphics {a.png};", "graphics"),
+            (r"\tikzset{external/force remake};", "external"),
+            (r"\usetikzlibrary{external}", "external"),
+            (r"\node[path picture={\pgfimage{a}}]{};", r"\pgfimage"),
+            (r"\tikzset{image/.style={}}", "image"),
+            (r"\usetikzlibrary{a/b}", r"\usetikzlibrary"),
+            (r"\usetikzlibrary\x", r"\usetikzlibrary"),
+            // A plot source that is not written out.
+            (r"\addplot \x le {a};", r"\addplot"),
+            (r"\addplot fi \b {a};", r"\addplot"),
+            (r"\draw plot \a le {a};", "plot"),
+            (r"\draw plot[smooth] fi \b {a};", "plot"),
+            // Environments.
+            (r"\begin{filecontents}{x}", r"\begin{filecontents}"),
+            (r"\end{document}", r"\end{document}"),
+            (r"\begin{input}{x}", r"\begin{input}"),
+            (r"\foreach \n in {input} {\begin{\n}{x}}", r"\begin"),
+            // Symbols.
+            (r"\ x", r"\ "),
+            (r"\node{50\%};", r"\%"),
+            (r"\@input{x}", r"\@"),
+            // A variable exists from its binding on, and `def` is never one.
+            (r"\node{\name}; \foreach \name in {a} {}", r"\name"),
+            (r"\foreach \def in {a} {}", r"\def"),
+            (r"\pgfmathsetmacro{\def}{1}", r"\def"),
         ] {
-            assert_eq!(check_source(source), Err(refused()), "{source}");
-            // In the preamble as much as in the body.
-            let whole = format!("{source}\n{PICTURE}");
-            assert_eq!(check_source(&whole), Err(refused()), "{whole}");
+            assert_eq!(check_source(source), Err(refused(token)), "{source}");
         }
     }
 
     #[test]
-    fn ordinary_tikz_is_allowed() {
+    fn ordinary_tikz_and_pgfplots_are_allowed() {
         for source in [
             PICTURE,
-            "\\usetikzlibrary{arrows.meta, positioning,\n  shapes.geometric}\n\\usepackage{pgfplots}\n\\usepackage[margin={1pt}]{geometry}\n\\usepgfplotslibrary{groupplots}",
-            r"\node[align=center, font=\small] {first\\second\\third \\ last \\textbf{x}};",
-            r"\coordinate (m) at ($(a)!0.5!(b)$); \node at (m) {$x^2$ and/or \fontsize{8}{9}\selectfont y};",
-            "\\addplot table {\n  x y\n  0 1\n};",
-            r"\addplot table[row sep=crcr] {x y\\ 0 1\\};",
-            r"\node {table}; \node {a file}; \node {inputs, reading, portable {x}};",
-            r"\newcommand\readme{x}\readme",
+            "\\usetikzlibrary{arrows.meta, positioning,\n  shapes.geometric}\n\\usetikzlibrary[calc]\n\\tikzset{box/.style={draw, rounded corners}}",
+            r"\node[box, align=center, font=\small] (a) {\textbf{中文}\\\textit{x} \emph{y} \footnotesize z};",
+            r"\node at (a) {$\alpha\,\beta\; \Omega \{ \} \$ \& \! \frac{1}{2} \to \infty$ and/or a plot of it};",
+            r"\fill (0,0) circle (1pt); \filldraw (1,0) rectangle (2,1); \shade (0,0) rectangle (1,1); \shadedraw (0,0) circle (1); \clip (0,0) rectangle (3,3);",
+            r"\path (a) edge (b); \coordinate (c) at ($(a)!0.5!(b)$); \matrix[matrix of nodes] {a & b \\}; \pic {angle=a--c--b};",
+            r"\begin{scope}[shift={(1,0)}] \begin{pgfonlayer}{background} \draw (0,0) -- (1,1); \end{pgfonlayer} \end{scope}",
+            r"\foreach \i in {1,...,5} { \node at (\i,0) {$\i$}; }",
+            r"\foreach \name/\angle in {a/0, b/90} \node (\name) at (\angle:1) {\name};",
+            r"\foreach \x [count=\cnt, evaluate=\x as \sq using \x*\x, remember=\x as \lastx] in {1,2} \node {\cnt \sq \lastx};",
+            r"\pgfmathsetmacro{\radius}{2*pi} \pgfmathsetmacro\r{1} \draw (0,0) circle (\radius) circle (\r);",
+            r"\draw let \p1=(a), \n1={veclen(\x1,\y1)} in (a) circle (\n1);",
+            r"\draw[domain=0:2, variable=\t] plot (\t,{\t*\t}); \draw plot[smooth] coordinates {(0,0) (1,1)};",
+            "\\begin{axis}[xlabel=$x$]\n\\addplot coordinates {(0,0) (1,1)};\n\\addplot+[mark=none] {x^2};\n\\addplot3 ({x},{x},{0});\n\\addplot expression[domain=0:1] {x};\n\\legend{a,b,c,d}\n\\end{axis}",
+            r"\pgfplotsset{width=8cm}",
         ] {
-            assert_eq!(check_source(source), Ok(()), "{source}");
+            assert!(
+                check_source(source).is_ok(),
+                "{source}: {:?}",
+                check_source(source)
+            );
         }
+    }
+
+    /// TeX gives a variable's name its old meaning back after the loop, so the
+    /// name is emptied first and that meaning is gone.
+    #[cfg(windows)]
+    #[test]
+    fn bound_names_are_emptied_before_the_document_uses_them() {
+        // The guards go ahead of the document's own preamble, which runs first.
+        let source = "\\tikzset{a/.style={}}\n\\begin{tikzpicture}\n\
+                      \\foreach \\input/\\i in {a/1} {}\n\
+                      \\pgfmathsetmacro{\\radius}{1}\n\\input{x}\n\\end{tikzpicture}";
+        assert_eq!(check_source(source), Ok(vec!["input", "radius"]));
+
+        let fake = Fake::new();
+        compile(&fake.tools(Engine::Xelatex), source, &Settings::default()).unwrap();
+        let seen = fake.read("seen.tex");
+        let guards = "\\def\\input{}\n\\def\\radius{}\n\\tikzset";
+        assert!(seen.contains(guards), "{seen}");
     }
 
     /// No TeX is set up here, so this answer can only come from before any
@@ -877,10 +1053,11 @@ mod tests {
             settings: Settings::default(),
             doc_dir: std::env::temp_dir(),
             cache: Cache::new(None),
+            tikz_allowed: true,
         };
-        let source = r"\input{//attacker/share/x}";
-        assert_eq!(render_tikz(source, &env), Err(refused()));
-        assert_eq!(render_job(&job(source), &env), Err(refused()));
+        let source = r"\input{x}";
+        assert_eq!(render_tikz(source, &env), Err(refused(r"\input")));
+        assert_eq!(render_job(&job(source), &env), Err(refused(r"\input")));
     }
 
     #[test]
@@ -927,6 +1104,7 @@ mod tests {
             settings,
             doc_dir: std::env::temp_dir(),
             cache: Cache::new(None),
+            tikz_allowed: true,
         };
         let svg = render_tikz("\\draw (0,0) -- (2,0) node[right] {中文};", &env).unwrap();
         assert!(svg.contains("<svg"), "{svg}");
