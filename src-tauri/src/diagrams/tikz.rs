@@ -13,8 +13,68 @@ const PICTURE: &str = r"\begin{tikzpicture}";
 /// Without this pgf draws with PDF specials under xelatex and PostScript under
 /// latex, neither of which dvisvgm turns into lines without help.
 const DRIVER: &str = "\\def\\pgfsysdriver{pgfsys-dvisvgm.def}\n";
-/// Commands that read files, whose contents a cache key cannot follow.
-const READS_FILES: [&str; 4] = [r"\input", r"\include", r"\openin", "table"];
+const REFUSED: &str = "TikZ 原始碼含不允許的檔案存取指令";
+/// Control words that open a file, or that can spell one that does.
+const FORBIDDEN_COMMANDS: [&str; 45] = [
+    // Read or write a file.
+    "input",
+    "include",
+    "InputIfFileExists",
+    "IfFileExists",
+    "openin",
+    "openout",
+    "read",
+    "readline",
+    "verbatiminput",
+    "lstinputlisting",
+    "csvreader",
+    "csvautotabular",
+    "filesize",
+    "filedump",
+    "filemoddate",
+    "mdfivesum",
+    "pdffilesize",
+    "pdffiledump",
+    "pdffilemoddate",
+    "pdfmdfivesum",
+    "import",
+    "subimport",
+    "CatchFileDef",
+    "CatchFileEdef",
+    // Load a picture, a table, a font or anything a driver is told to.
+    "includegraphics",
+    "pgfimage",
+    "pgfdeclareimage",
+    "XeTeXpicfile",
+    "XeTeXpdffile",
+    "pgfplotstableread",
+    "pgfplotstabletypeset",
+    "pgfplotstabletypesetfile",
+    "pgfplotxyfile",
+    "pgfplotxyzfile",
+    "pdfximage",
+    "font",
+    "special",
+    // Build a command name that is not written out.
+    "catcode",
+    "csname",
+    "string",
+    "scantokens",
+    "makeatletter",
+    "ExplSyntaxOn",
+    "lowercase",
+    "uppercase",
+];
+/// Commands whose argument is a file name; only a bare name is allowed.
+const LOADERS: [&str; 7] = [
+    "usepackage",
+    "RequirePackage",
+    "documentclass",
+    "LoadClass",
+    "usetikzlibrary",
+    "usepgflibrary",
+    "usepgfplotslibrary",
+];
 const MAX_MESSAGE_CHARS: usize = 2000;
 const MAX_SVG_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -66,15 +126,15 @@ struct Toolchain {
 
 /// Each tool run has the whole time limit.
 pub fn render_tikz(source: &str, env: &DiagramEnv) -> Result<String, DiagramError> {
+    check_source(source)?;
     compile(&find(env)?, source, &env.settings)
 }
 
-/// Everything but the source that changes the drawing, or `None` if the source
-/// reads files.
-pub(super) fn cache_opts(source: &str, env: &DiagramEnv) -> Result<Option<String>, DiagramError> {
-    let tools = find(env)?;
-    let reads_files = READS_FILES.iter().any(|command| source.contains(command));
-    Ok((!reads_files).then(|| opts(&tools, &env.settings.tikz_cjk_font)))
+/// Everything but the source that changes the drawing. A refused source fails
+/// here, so that nothing cached answers for it.
+pub(super) fn cache_opts(source: &str, env: &DiagramEnv) -> Result<String, DiagramError> {
+    check_source(source)?;
+    Ok(opts(&find(env)?, &env.settings.tikz_cjk_font))
 }
 
 fn opts(tools: &Toolchain, cjk_font: &str) -> String {
@@ -89,6 +149,173 @@ fn find(env: &DiagramEnv) -> Result<Toolchain, DiagramError> {
 }
 
 /// xelatex, or latex without it, and dvisvgm.
+/// Refuses TikZ that could make TeX or dvisvgm open a file. The source comes
+/// from whatever document was opened, and on Windows a file name such as
+/// `//host/share` contacts that host and offers it the user's credentials.
+///
+/// This reads the source as text, without expanding it, so it errs towards
+/// refusing: comments count, and so does a command that only looks harmful.
+fn check_source(source: &str) -> Result<(), DiagramError> {
+    // `^^5c` is a backslash, so any command could be hidden behind it.
+    if source.contains("^^")
+        || names_a_host(source)
+        || has_forbidden_command(source)
+        || has_file_option(source)
+    {
+        return Err(DiagramError::Failed {
+            message: REFUSED.into(),
+        });
+    }
+    Ok(())
+}
+
+/// `//host`, or `\\host\share`.
+fn names_a_host(source: &str) -> bool {
+    let in_host = |c: char| c.is_alphanumeric() || "._-?$".contains(c);
+    let slashes = source.match_indices("//").any(|(at, _)| {
+        let next = source[at + 2..].chars().next();
+        next.is_some_and(|c| in_host(c) || c == '[')
+    });
+    // A lone `\\` is a line break; a path goes on with a single backslash.
+    let backslashes = source.match_indices(r"\\").any(|(at, _)| {
+        let rest = &source[at + 2..];
+        let share = rest.trim_start_matches(in_host);
+        share.len() < rest.len()
+            && share
+                .strip_prefix('\\')
+                .is_some_and(|share| share.starts_with(|c: char| c.is_alphanumeric()))
+    });
+    slashes || backslashes
+}
+
+fn has_forbidden_command(source: &str) -> bool {
+    let mut rest = source;
+    while let Some(at) = rest.find('\\') {
+        rest = &rest[at + 1..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
+        if end == 0 {
+            // A control symbol such as `\\` takes the next character with it.
+            let mut chars = rest.chars();
+            chars.next();
+            rest = chars.as_str();
+            continue;
+        }
+        let (name, after) = rest.split_at(end);
+        rest = after;
+        if FORBIDDEN_COMMANDS.contains(&name)
+            || (LOADERS.contains(&name) && !loads_a_bare_name(name, after))
+            || (name == "begin" && begins_a_file_command(after))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// `\begin{input}` runs `\input`.
+fn begins_a_file_command(after: &str) -> bool {
+    skip_blank(after)
+        .strip_prefix('{')
+        .and_then(|group| group.split_once('}'))
+        .is_some_and(|(name, _)| {
+            let name = name.trim().trim_start_matches('@').trim_end_matches('*');
+            name == "filecontents" || FORBIDDEN_COMMANDS.contains(&name)
+        })
+}
+
+/// Whether the argument of a loading command is written out and is no path.
+fn loads_a_bare_name(command: &str, after: &str) -> bool {
+    let bare = |name: &str| !name.contains(['/', '\\', ':']);
+    let mut rest = skip_blank(after);
+    if let Some((inside, after)) = group(rest, '[', ']') {
+        // `\usetikzlibrary[...]` names libraries; elsewhere these are options.
+        if command.starts_with("use") && command.ends_with("library") {
+            return bare(inside);
+        }
+        rest = skip_blank(after);
+    }
+    group(rest, '{', '}').is_some_and(|(name, _)| bare(name))
+}
+
+/// A `table`, `file` or `graphics` plot option that names a file. Only `table`
+/// also takes data written out in place, which has several lines or rows.
+fn has_file_option(source: &str) -> bool {
+    ["table", "file", "graphics"].iter().any(|word| {
+        source.match_indices(word).any(|(at, _)| {
+            let before = source[..at].chars().next_back();
+            let after = &source[at + word.len()..];
+            if before.is_some_and(|c| c.is_alphabetic() || c == '\\')
+                || after.starts_with(|c: char| c.is_alphabetic())
+            {
+                return false;
+            }
+            let mut rest = skip_blank(after);
+            if let Some((_, after)) = group(rest, '[', ']') {
+                rest = skip_blank(after);
+            }
+            if let Some(name) = rest.strip_prefix('\\') {
+                // A macro holding the name; `\\` only ends a line of text.
+                return name.starts_with(|c: char| c.is_ascii_alphabetic());
+            }
+            group(rest, '{', '}').is_some_and(|(data, _)| {
+                let data = data.trim();
+                *word != "table" || (!data.contains('\n') && !data.contains(r"\\"))
+            })
+        })
+    })
+}
+
+/// Skips spaces, line ends and comments.
+fn skip_blank(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        let Some(comment) = text.strip_prefix('%') else {
+            return text;
+        };
+        text = comment.split_once('\n').map_or("", |(_, rest)| rest);
+    }
+}
+
+/// What is between `open` at the start of `text` and its matching `close`, and
+/// what follows. A group that never closes runs to the end.
+fn group(text: &str, open: char, close: char) -> Option<(&str, &str)> {
+    let inner = text.strip_prefix(open)?;
+    let mut depth = 0usize;
+    let mut braces = 0usize;
+    for (at, c) in inner.char_indices() {
+        // A `]` inside braces does not end an option list.
+        if close == ']' && c == '{' {
+            braces += 1;
+        } else if close == ']' && c == '}' {
+            braces = braces.saturating_sub(1);
+        } else if c == open {
+            depth += 1;
+        } else if c == close && braces == 0 {
+            if depth == 0 {
+                return Some((&inner[..at], &inner[at + c.len_utf8()..]));
+            }
+            depth -= 1;
+        }
+    }
+    Some((inner, ""))
+}
+
+/// A TeX or dvisvgm command that may only touch files below its own directory:
+/// TeX Live reads `openin_any`, MiKTeX the variables named after its settings.
+fn restricted(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env("openin_any", "p").env("openout_any", "p");
+    // The second spelling outranks a value in the user's miktex.ini.
+    for prefix in ["MIKTEX_CORE_", "MIKTEX_MIKTEX_CORE_"] {
+        for setting in ["ALLOWUNSAFEINPUTFILES", "ALLOWUNSAFEOUTPUTFILES"] {
+            cmd.env(format!("{prefix}{setting}"), "0");
+        }
+    }
+    cmd
+}
+
 fn find_tools(
     settings: &Settings,
     env: &dyn Fn(&str) -> Option<String>,
@@ -120,7 +347,7 @@ fn compile(tools: &Toolchain, source: &str, settings: &Settings) -> Result<Strin
     let document = wrap_tikz(&split_tikz(source), cjk_font);
     fs::write(dir.path().join("doc.tex"), format!("{DRIVER}{document}")).map_err(failed)?;
 
-    let mut tex = Command::new(&tools.tex);
+    let mut tex = restricted(&tools.tex);
     // MiKTeX downloads missing packages unless told not to; TeX Live does not
     // know the option.
     if is_miktex(&tools.tex, timeout)? {
@@ -140,7 +367,7 @@ fn compile(tools: &Toolchain, source: &str, settings: &Settings) -> Result<Strin
         });
     }
 
-    let mut dvisvgm = Command::new(&tools.dvisvgm);
+    let mut dvisvgm = restricted(&tools.dvisvgm);
     dvisvgm.args(["--no-fonts", "--exact-bbox", output, "-o", "doc.svg"]);
     let run = run_tool_in(dvisvgm, dir.path(), None, timeout)?;
     let svg = dir.path().join("doc.svg");
@@ -157,7 +384,7 @@ fn compile(tools: &Toolchain, source: &str, settings: &Settings) -> Result<Strin
 }
 
 fn is_miktex(tex: &Path, timeout: Duration) -> Result<bool, DiagramError> {
-    let mut cmd = Command::new(tex);
+    let mut cmd = restricted(tex);
     cmd.arg("--version");
     let version = run_tool(cmd, None, timeout)?.stdout;
     Ok(String::from_utf8_lossy(&version).contains("MiKTeX"))
@@ -318,7 +545,8 @@ mod tests {
             };
             let tex = [
                 "@echo off",
-                "if \"%~1\"==\"--version\" (type \"%~dp0version.txt\" 2>nul & exit /b 0)",
+                "if \"%~1\"==\"--version\" (echo %openin_any% %openout_any%> \"%~dp0version.env\" & type \"%~dp0version.txt\" 2>nul & exit /b 0)",
+                "echo %openin_any% %openout_any%> \"%~dp0%~n0.env\"",
                 "echo %*> \"%~dp0%~n0.args\"",
                 "copy /y doc.tex \"%~dp0seen.tex\" >nul",
                 "if exist \"%~dp0log.txt\" copy /y \"%~dp0log.txt\" doc.log >nul",
@@ -329,6 +557,7 @@ mod tests {
             let dvisvgm = [
                 "@echo off",
                 "echo %*> \"%~dp0dvisvgm.args\"",
+                "echo %openin_any% %openout_any%> \"%~dp0dvisvgm.env\"",
                 "if not exist %3 (echo no input>&2 & exit /b 1)",
                 "copy /y \"%~dp0out.svg\" %5 >nul",
             ];
@@ -544,21 +773,142 @@ mod tests {
         );
     }
 
+    const REFUSED: &str = "TikZ 原始碼含不允許的檔案存取指令";
+
+    fn refused() -> DiagramError {
+        DiagramError::Failed {
+            message: REFUSED.into(),
+        }
+    }
+
+    #[test]
+    fn source_that_names_files_is_refused() {
+        for source in [
+            r"\input{//attacker/share/x}",
+            r"\input {secret}",
+            r"\input\jobname",
+            r"\include{x}",
+            r"\InputIfFileExists{x}{}{}",
+            r"\IfFileExists{x}{}{}",
+            r"\openin1=x",
+            r"\openout1=x",
+            r"\read1 to \x",
+            r"\readline1 to \x",
+            r"\node{\includegraphics[width=1cm]{a.png}};",
+            r"\pgfplotstableread{a.dat}\t",
+            r"\pgfplotstabletypeset{a.dat}",
+            r"\pgfimage{a}",
+            r"\pgfdeclareimage{a}{b}",
+            r"\usepackage{../evil}",
+            r"\usepackage{C:/evil}",
+            r"\usepackage [x] {dir\evil}",
+            "\\usepackage% why\n{a/b}",
+            r"\usepackage\name",
+            r"\RequirePackage{a/b}",
+            r"\usetikzlibrary{a/b}",
+            r"\usetikzlibrary[a/b]",
+            r"\usepgfplotslibrary{a/b}",
+            r"\catcode`\|=0",
+            r"\csname input\endcsname{x}",
+            r"\string\x",
+            r"^^5cinput{x}",
+            r"\scantokens{x}",
+            r"\makeatletter\@input{x}",
+            r"\ExplSyntaxOn",
+            r"\begin{input}{x}\end{input}",
+            r"\begin {@@input}x",
+            r"\begin{filecontents}{x}\end{filecontents}",
+            r"\font\f=x",
+            r"\special{psfile=x}",
+            r"\XeTeXpicfile x",
+            r"\XeTeXpdffile x",
+            r"\message{\filesize{x}}",
+            r"\addplot table {a.dat};",
+            r"\addplot table[col sep=comma] {C:/Users/me/a.csv};",
+            "\\addplot table [x={a}]\n  {a.dat};",
+            r"\addplot table {\name};",
+            r"\addplot table \name;",
+            r"\addplot3 file {a.dat};",
+            "\\draw plot file {my\ndata.dat};",
+            "\\addplot graphics {my\npicture.png};",
+            r"\pgfplotxyfile{a.dat}",
+            r"\pgfplotxyzfile{a.dat}",
+            r"\message{\pdffilesize{x}}",
+            r"\message{\pdffiledump length 9{x}}",
+            r"\import{dir/}{x}",
+            r"\subimport{dir}{x}",
+            r"\CatchFileDef\x{x}{}",
+            r"\draw plot[smooth] file {a.table};",
+            r"\addplot graphics[xmin=0] {a.png};",
+            r"\node{//host/share};",
+            r"\node{//192.168.0.1/x};",
+            r"\node{//?/UNC/host/x};",
+            r"\node{\\host\share\x};",
+            r"\node{\\?\UNC\host};",
+        ] {
+            assert_eq!(check_source(source), Err(refused()), "{source}");
+            // In the preamble as much as in the body.
+            let whole = format!("{source}\n{PICTURE}");
+            assert_eq!(check_source(&whole), Err(refused()), "{whole}");
+        }
+    }
+
+    #[test]
+    fn ordinary_tikz_is_allowed() {
+        for source in [
+            PICTURE,
+            "\\usetikzlibrary{arrows.meta, positioning,\n  shapes.geometric}\n\\usepackage{pgfplots}\n\\usepackage[margin={1pt}]{geometry}\n\\usepgfplotslibrary{groupplots}",
+            r"\node[align=center, font=\small] {first\\second\\third \\ last \\textbf{x}};",
+            r"\coordinate (m) at ($(a)!0.5!(b)$); \node at (m) {$x^2$ and/or \fontsize{8}{9}\selectfont y};",
+            "\\addplot table {\n  x y\n  0 1\n};",
+            r"\addplot table[row sep=crcr] {x y\\ 0 1\\};",
+            r"\node {table}; \node {a file}; \node {inputs, reading, portable {x}};",
+            r"\newcommand\readme{x}\readme",
+        ] {
+            assert_eq!(check_source(source), Ok(()), "{source}");
+        }
+    }
+
+    /// No TeX is set up here, so this answer can only come from before any
+    /// tool is looked for.
+    #[test]
+    fn refused_source_reaches_no_tool() {
+        let env = DiagramEnv {
+            settings: Settings::default(),
+            doc_dir: std::env::temp_dir(),
+            cache: Cache::new(None),
+        };
+        let source = r"\input{//attacker/share/x}";
+        assert_eq!(render_tikz(source, &env), Err(refused()));
+        assert_eq!(render_job(&job(source), &env), Err(refused()));
+    }
+
+    #[test]
+    fn tex_commands_carry_the_file_restrictions() {
+        let cmd = restricted(Path::new("xelatex"));
+        let envs: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_str().unwrap(), v.unwrap().to_str().unwrap()))
+            .collect();
+        for wanted in [
+            ("openin_any", "p"),
+            ("openout_any", "p"),
+            ("MIKTEX_CORE_ALLOWUNSAFEINPUTFILES", "0"),
+            ("MIKTEX_CORE_ALLOWUNSAFEOUTPUTFILES", "0"),
+            ("MIKTEX_MIKTEX_CORE_ALLOWUNSAFEINPUTFILES", "0"),
+            ("MIKTEX_MIKTEX_CORE_ALLOWUNSAFEOUTPUTFILES", "0"),
+        ] {
+            assert!(envs.contains(&wanted), "{wanted:?} not in {envs:?}");
+        }
+    }
+
     #[cfg(windows)]
     #[test]
-    fn drawings_that_read_files_are_not_cached() {
+    fn every_tool_run_is_restricted() {
         let fake = Fake::new();
-        let env = fake.env();
-        for source in [
-            "\\input{a.tex}",
-            "\\node{\\includegraphics{a.png}};",
-            "\\addplot table {a.dat};",
-        ] {
-            fake.drawing("before");
-            assert!(render_job(&job(source), &env).unwrap().contains("before"));
-            fake.drawing("after");
-            let svg = render_job(&job(source), &env).unwrap();
-            assert!(svg.contains("after"), "{source} was cached");
+        fake.draw(Engine::Xelatex).unwrap();
+        for seen in ["version.env", "xelatex.env", "dvisvgm.env"] {
+            assert_eq!(fake.read(seen).trim(), "p p", "{seen}");
         }
     }
 

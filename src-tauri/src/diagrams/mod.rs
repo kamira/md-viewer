@@ -70,7 +70,7 @@ pub fn render_job(job: &DiagramJob, env: &DiagramEnv) -> Result<String, DiagramE
     let opts = match job.kind {
         DiagramKind::PlantUml => plantuml::cache_opts(&job.source, env)?,
         DiagramKind::D2 => Some(d2::cache_opts(env)?),
-        DiagramKind::Tikz => tikz::cache_opts(&job.source, env)?,
+        DiagramKind::Tikz => Some(tikz::cache_opts(&job.source, env)?),
         DiagramKind::Pikchr => Some(String::new()),
     };
     let key = opts.map(|opts| Cache::key(kind, &opts, &job.source));
