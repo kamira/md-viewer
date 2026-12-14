@@ -15,8 +15,8 @@ const PICTURE: &str = r"\begin{tikzpicture}";
 const DRIVER: &str = "\\def\\pgfsysdriver{pgfsys-dvisvgm.def}\n";
 const REFUSED: &str = "TikZ 原始碼含不允許的指令：";
 
-// Everything a document may use. A control sequence that is not listed here,
-// is not one letter and is not a variable of the document's own is refused.
+// Everything a document may use. A control sequence that is neither listed here
+// nor a variable is refused.
 
 /// Drawing commands. `\begin` and `\end` only with [`ENVIRONMENTS`].
 const COMMANDS: [&str; 20] = [
@@ -183,6 +183,13 @@ const TEXT_COMMANDS: &[&str] = &[
     "Psi",
     "Omega",
 ];
+/// The only names a `\foreach` or `\pgfmathsetmacro` variable may have: letters
+/// that LaTeX and TikZ give no command worth taking back.
+const VARIABLES: [&str; 14] = [
+    "x", "y", "z", "n", "m", "p", "q", "s", "a", "e", "f", "g", "h", "w",
+];
+/// The variables that need no binding: TikZ sets them in `plot` and `let`.
+const BUILT_IN_VARIABLES: [&str; 4] = ["x", "y", "n", "p"];
 /// The only characters that may follow a backslash besides letters.
 const SYMBOLS: &str = "\\,;!{}$&";
 const ENVIRONMENTS: [&str; 4] = ["tikzpicture", "scope", "axis", "pgfonlayer"];
@@ -270,13 +277,17 @@ fn find(env: &DiagramEnv) -> Result<Toolchain, DiagramError> {
 /// file name such as `//host/share` contacts that host and offers it the user's
 /// credentials.
 ///
-/// The source is read as TeX would split it, without expanding anything. Returns
-/// the variables of more than one letter that it names, which [`compile`] empties
-/// before the source can use them.
-fn check_source(source: &str) -> Result<Vec<&str>, DiagramError> {
-    let mut bound = Vec::new();
-    // Inside `\foreach ... in`: how deep in brackets and braces.
-    let mut header: Option<usize> = None;
+/// The source is read as TeX would split it, without expanding anything. So that
+/// nothing can be put together while TeX runs, variables have fixed names and
+/// plain values, and no macro may stand where options are read.
+fn check_source(source: &str) -> Result<(), DiagramError> {
+    let mut bound: Vec<&str> = Vec::new();
+    // The brackets and braces that are open: `[`, `{`, or `o` for the braces
+    // that hold the options of `\tikzset` or `\pgfplotsset`.
+    let mut open: Vec<char> = Vec::new();
+    let mut options_follow = false;
+    // Up to here the text is plain coordinate math within options.
+    let mut math_end = 0;
     let mut at = 0;
     while let Some(next) = source[at..].chars().next() {
         let rest = &source[at..];
@@ -289,8 +300,16 @@ fn check_source(source: &str) -> Result<Vec<&str>, DiagramError> {
         if names_a_host(rest) {
             return Err(refused("//"));
         }
+        let in_options = open.iter().any(|&c| c == '[' || c == 'o');
         if let Some(after) = rest.strip_prefix('\\') {
             let (name, after) = split_letters(after);
+            let token = &rest[..1 + name.len()];
+            let in_math = at < math_end && VARIABLES.contains(&name);
+            if in_options && !in_math {
+                // A symbol is named with its character.
+                let length = token.len() + usize::from(name.is_empty());
+                return Err(refused(rest.get(..length).unwrap_or(token)));
+            }
             if name.is_empty() {
                 match after.chars().next() {
                     Some(symbol) if SYMBOLS.contains(symbol) => at += 1 + symbol.len_utf8(),
@@ -298,26 +317,24 @@ fn check_source(source: &str) -> Result<Vec<&str>, DiagramError> {
                 }
                 continue;
             }
-            let token = &rest[..1 + name.len()];
             match name {
                 "begin" | "end" => check_environment(token, after)?,
                 "usetikzlibrary" if !names_libraries(after) => return Err(refused(token)),
                 "addplot" if !plots_in_place(after) => return Err(refused(token)),
-                "foreach" => header = Some(0),
-                "pgfmathsetmacro" => {
-                    let target = after.trim_start();
-                    let target = target.strip_prefix('{').unwrap_or(target).trim_start();
-                    if let Some(target) = target.strip_prefix('\\') {
-                        bind(&mut bound, split_letters(target).0)?;
+                "tikzset" | "pgfplotsset" => {
+                    if !after.trim_start().starts_with('{') {
+                        return Err(refused(token));
                     }
+                    options_follow = true;
                 }
+                "foreach" => bound.extend(loop_variables(after)?),
+                "pgfmathsetmacro" => bound.push(math_variable(after, &bound)?),
                 _ => {}
             }
-            if !is_allowed(name) && !bound.contains(&name) {
-                if header.is_none() {
-                    return Err(refused(token));
-                }
-                bind(&mut bound, name)?;
+            let variable = VARIABLES.contains(&name)
+                && (BUILT_IN_VARIABLES.contains(&name) || bound.contains(&name));
+            if !variable && !is_command(name) {
+                return Err(refused(token));
             }
             at += token.len();
             continue;
@@ -327,22 +344,33 @@ fn check_source(source: &str) -> Result<Vec<&str>, DiagramError> {
             if FILE_KEYS.contains(&word) || (word == "plot" && hides_plot_source(after)) {
                 return Err(refused(word));
             }
-            if word == "in" && header == Some(0) {
-                header = None;
+            // TikZ also loops without the backslash: `\draw foreach \x in`.
+            if word == "foreach" && after.trim_start().starts_with(['\\', '[']) {
+                bound.extend(loop_variables(after)?);
             }
             at += word.len();
             continue;
         }
-        if let Some(depth) = header.as_mut() {
-            match next {
-                '[' | '{' => *depth += 1,
-                ']' | '}' => *depth = depth.saturating_sub(1),
-                _ => {}
+        match next {
+            '[' => open.push('['),
+            '{' => open.push(if std::mem::take(&mut options_follow) {
+                'o'
+            } else {
+                '{'
+            }),
+            // Inside braces a `]` closes nothing.
+            ']' if open.last() == Some(&'[') => {
+                open.pop();
             }
+            '}' => while open.pop() == Some('[') {},
+            '(' if in_options && at >= math_end => {
+                math_end = coordinate_math(rest).map_or(math_end, |length| at + length);
+            }
+            _ => {}
         }
         at += next.len_utf8();
     }
-    Ok(bound)
+    Ok(())
 }
 
 fn refused(token: &str) -> DiagramError {
@@ -359,20 +387,130 @@ fn split_letters(text: &str) -> (&str, &str) {
     text.split_at(end)
 }
 
-fn is_allowed(name: &str) -> bool {
-    name.len() == 1 || COMMANDS.contains(&name) || TEXT_COMMANDS.contains(&name)
+fn is_command(name: &str) -> bool {
+    COMMANDS.contains(&name) || TEXT_COMMANDS.contains(&name)
 }
 
-/// Records a variable the source defines. [`compile`] empties it with `\def`, so
-/// `def` itself cannot be one.
-fn bind<'a>(bound: &mut Vec<&'a str>, name: &'a str) -> Result<(), DiagramError> {
-    if name == "def" {
-        return Err(refused(r"\def"));
+/// The variable written at the start of `text`, and what follows it.
+fn variable(text: &str) -> Option<Result<(&str, &str), DiagramError>> {
+    let (name, after) = split_letters(text.strip_prefix('\\')?);
+    Some(if VARIABLES.contains(&name) {
+        Ok((name, after))
+    } else {
+        Err(refused(&format!("\\{name}")))
+    })
+}
+
+/// The variables of `\foreach`, whose list must be written out with plain
+/// values. `after` is what follows the word.
+fn loop_variables(after: &str) -> Result<Vec<&str>, DiagramError> {
+    let malformed = || refused(r"\foreach");
+    let mut rest = skip_options(after);
+    let mut names = Vec::new();
+    loop {
+        let (name, after) = variable(rest).ok_or_else(malformed)??;
+        names.push(name);
+        rest = after.trim_start();
+        match rest.strip_prefix('/') {
+            Some(after) => rest = after.trim_start(),
+            None => break,
+        }
     }
-    if !name.is_empty() && !is_allowed(name) && !bound.contains(&name) {
-        bound.push(name);
+    let rest = skip_options(rest)
+        .strip_prefix("in")
+        .ok_or_else(malformed)?;
+    let list = rest.trim_start().strip_prefix('{').ok_or_else(malformed)?;
+    let (list, _) = list.split_once('}').ok_or_else(malformed)?;
+    check_list(list, names.len())?;
+    Ok(names)
+}
+
+/// Each item holds one value for each variable, separated by `/`. A value is a
+/// number or a word, so no value can be part of a path.
+fn check_list(list: &str, variables: usize) -> Result<(), DiagramError> {
+    let plain = |value: &str| {
+        let value = value.trim();
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c.is_whitespace() || ".+-".contains(c))
+    };
+    for item in list.split(',').map(str::trim) {
+        let mut values = item.split('/');
+        let fits = item == "..." || values.clone().count() == variables;
+        if !fits || !values.all(plain) {
+            return Err(refused(item));
+        }
     }
     Ok(())
+}
+
+/// The variable `\pgfmathsetmacro` defines, whose value must be arithmetic: a
+/// number, whatever the variables in it hold. `after` follows the command.
+fn math_variable<'a>(after: &'a str, bound: &[&str]) -> Result<&'a str, DiagramError> {
+    let malformed = || refused(r"\pgfmathsetmacro");
+    let target = after.trim_start();
+    let braced = target.strip_prefix('{');
+    let (name, rest) = variable(braced.unwrap_or(target).trim_start()).ok_or_else(malformed)??;
+    let rest = match braced {
+        Some(_) => rest.trim_start().strip_prefix('}').ok_or_else(malformed)?,
+        None => rest,
+    };
+    let expression = rest.trim_start().strip_prefix('{').ok_or_else(malformed)?;
+    let mut at = 0;
+    while let Some(next) = expression[at..].chars().next() {
+        if next == '}' {
+            return Ok(name);
+        }
+        if next == '\\' {
+            let (used, _) = split_letters(&expression[at + 1..]);
+            let known = VARIABLES.contains(&used)
+                && (BUILT_IN_VARIABLES.contains(&used) || bound.contains(&used));
+            if !known {
+                return Err(refused(&format!("\\{used}")));
+            }
+            at += 1 + used.len();
+            continue;
+        }
+        if !(next.is_ascii_alphanumeric()
+            || next.is_whitespace()
+            || "+-*/^.,()!<>=?:".contains(next))
+        {
+            return Err(refused(&next.to_string()));
+        }
+        at += next.len_utf8();
+    }
+    Err(malformed())
+}
+
+/// How long the `(...)` at the start of `text` is, if it holds only coordinate
+/// math: numbers, operators, variables and units.
+fn coordinate_math(text: &str) -> Option<usize> {
+    let (inside, _) = group(text, '(', ')')?;
+    let mut rest = inside;
+    while let Some(next) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix('\\') {
+            let (name, after) = split_letters(after);
+            if !VARIABLES.contains(&name) {
+                return None;
+            }
+            rest = after;
+            continue;
+        }
+        let (word, after) = split_letters(rest);
+        if !word.is_empty() {
+            if !["cm", "mm", "pt", "em", "ex"].contains(&word) {
+                return None;
+            }
+            rest = after;
+            continue;
+        }
+        if !(next.is_ascii_digit() || next.is_whitespace() || "+-*/.,:{}".contains(next)) {
+            return None;
+        }
+        rest = &rest[next.len_utf8()..];
+    }
+    Some(inside.len() + 2)
 }
 
 /// `//host`.
@@ -500,15 +638,8 @@ fn compile(tools: &Toolchain, source: &str, settings: &Settings) -> Result<Strin
     };
     let cjk_font = cjk_font.filter(|font| !font.is_empty());
 
-    // Outside its loop or group a variable has its old meaning, which may be a
-    // command that reads files. Emptying the name first removes that meaning.
     let mut doc = split_tikz(source);
-    let emptied: String = check_source(source)?
-        .iter()
-        .map(|name| format!("\\def\\{name}{{}}\n"))
-        .collect();
-    doc.preamble
-        .insert_str(0, &format!("{NO_PLOT_FILES}{emptied}"));
+    doc.preamble.insert_str(0, NO_PLOT_FILES);
 
     let dir = tempfile::TempDir::new().map_err(failed)?;
     let document = wrap_tikz(&doc, cjk_font);
@@ -1005,17 +1136,19 @@ mod tests {
         for source in [
             PICTURE,
             "\\usetikzlibrary{arrows.meta, positioning,\n  shapes.geometric}\n\\usetikzlibrary[calc]\n\\tikzset{box/.style={draw, rounded corners}}",
-            r"\node[box, align=center, font=\small] (a) {\textbf{中文}\\\textit{x} \emph{y} \footnotesize z};",
-            r"\node at (a) {$\alpha\,\beta\; \Omega \{ \} \$ \& \! \frac{1}{2} \to \infty$ and/or a plot of it};",
+            r"\node[box, align=center] (a) {\small\textbf{中文}\\\textit{x} \emph{y} \footnotesize z};",
+            r"\node at (a) {$\alpha\,\beta\; \Omega \{ \} \$ \& \! \frac{1}{2} \to \infty$ and/or a plot of it, for each one};",
             r"\fill (0,0) circle (1pt); \filldraw (1,0) rectangle (2,1); \shade (0,0) rectangle (1,1); \shadedraw (0,0) circle (1); \clip (0,0) rectangle (3,3);",
-            r"\path (a) edge (b); \coordinate (c) at ($(a)!0.5!(b)$); \matrix[matrix of nodes] {a & b \\}; \pic {angle=a--c--b};",
+            r"\path (a) edge (b); \coordinate (c) at ($(a)!0.5!(b)$); \matrix[matrix of nodes] {a & b \\[2mm]}; \pic {angle=a--c--b};",
             r"\begin{scope}[shift={(1,0)}] \begin{pgfonlayer}{background} \draw (0,0) -- (1,1); \end{pgfonlayer} \end{scope}",
-            r"\foreach \i in {1,...,5} { \node at (\i,0) {$\i$}; }",
-            r"\foreach \name/\angle in {a/0, b/90} \node (\name) at (\angle:1) {\name};",
-            r"\foreach \x [count=\cnt, evaluate=\x as \sq using \x*\x, remember=\x as \lastx] in {1,2} \node {\cnt \sq \lastx};",
-            r"\pgfmathsetmacro{\radius}{2*pi} \pgfmathsetmacro\r{1} \draw (0,0) circle (\radius) circle (\r);",
+            r"\foreach \x in {0,...,5} \draw (\x,0) -- (\x,1);",
+            r"\foreach \x in {-1.5, +2, a1} { \node at (\x,0) {$\x$}; }",
+            r"\foreach \n/\a in {1/a,2/b} \node (\n) at (\n,0) {\a};",
+            r"\draw (0,0) foreach \x in {1,2} { -- (\x,0) };",
+            r"\foreach \x in {1,2} { \node[shift={(\x,{2*\x})}] at (0,0) {}; \draw[xshift=1cm] (\x cm,0) -- (1,1); }",
+            r"\pgfmathsetmacro{\h}{2*pi + sin(30)^2} \pgfmathsetmacro\w{\h > 1 ? \h/2 : 1} \draw (0,0) circle (\h) circle (\w);",
             r"\draw let \p1=(a), \n1={veclen(\x1,\y1)} in (a) circle (\n1);",
-            r"\draw[domain=0:2, variable=\t] plot (\t,{\t*\t}); \draw plot[smooth] coordinates {(0,0) (1,1)};",
+            r"\draw[domain=0:2] plot (\x,{\x*\x}); \draw plot[smooth] coordinates {(0,0) (1,1)};",
             "\\begin{axis}[xlabel=$x$]\n\\addplot coordinates {(0,0) (1,1)};\n\\addplot+[mark=none] {x^2};\n\\addplot3 ({x},{x},{0});\n\\addplot expression[domain=0:1] {x};\n\\legend{a,b,c,d}\n\\end{axis}",
             r"\pgfplotsset{width=8cm}",
         ] {
@@ -1027,22 +1160,60 @@ mod tests {
         }
     }
 
-    /// TeX gives a variable's name its old meaning back after the loop, so the
-    /// name is emptied first and that meaning is gone.
-    #[cfg(windows)]
     #[test]
-    fn bound_names_are_emptied_before_the_document_uses_them() {
-        // The guards go ahead of the document's own preamble, which runs first.
-        let source = "\\tikzset{a/.style={}}\n\\begin{tikzpicture}\n\
-                      \\foreach \\input/\\i in {a/1} {}\n\
-                      \\pgfmathsetmacro{\\radius}{1}\n\\input{x}\n\\end{tikzpicture}";
-        assert_eq!(check_source(source), Ok(vec!["input", "radius"]));
-
-        let fake = Fake::new();
-        compile(&fake.tools(Engine::Xelatex), source, &Settings::default()).unwrap();
-        let seen = fake.read("seen.tex");
-        let guards = "\\def\\input{}\n\\def\\radius{}\n\\tikzset";
-        assert!(seen.contains(guards), "{seen}");
+    fn variables_values_and_options_cannot_assemble_anything() {
+        for (source, token) in [
+            // A keyword or a host put together from pieces.
+            (r"\node[gra\e phics=x] {};", r"\e"),
+            (r"\foreach \e in {1} \node[gra\e phics=x] {};", r"\e"),
+            (r"\foreach \s in {/} {}", "/"),
+            (r"\s\s host", r"\s"),
+            // Only the listed letters can be variables.
+            (r"\foreach \input in {1} {}", r"\input"),
+            (
+                r"\foreach \pgfplotstableread in {1} {}",
+                r"\pgfplotstableread",
+            ),
+            (r"\pgfmathsetmacro\input{1}", r"\input"),
+            (r"\pgfmathsetmacro{\radius}{1}", r"\radius"),
+            (r"\foreach \i in {1} {}", r"\i"),
+            (r"\foreach \x/\end in {1/2} {}", r"\end"),
+            (r"\node {\i};", r"\i"),
+            // A variable exists from its binding on.
+            (r"\node {\h};", r"\h"),
+            // Lists are written out, and hold plain values.
+            (r"\foreach \x in {1/a} {}", "1/a"),
+            (r"\foreach \n/\a in {1//h} {}", "1//h"),
+            (r"\foreach \n/\a in {1} {}", "1"),
+            (r"\foreach \x in {1,,2} {}", ""),
+            (r"\foreach \x in {C:y} {}", "C:y"),
+            (r"\foreach \x in {a{b}} {}", "a{b"),
+            (r"\foreach \x in {\input} {}", r"\input"),
+            (r"\foreach \x in \y {}", r"\foreach"),
+            (r"\foreach \x {}", r"\foreach"),
+            (r"\draw foreach \s in {/} { };", "/"),
+            (r"\path node foreach \s in {/} {};", "/"),
+            // Expressions are arithmetic.
+            (r#"\pgfmathsetmacro\h{"x"}"#, "\""),
+            (r"\pgfmathsetmacro\h{{1}}", "{"),
+            (r"\pgfmathsetmacro\h{\pi}", r"\pi"),
+            (r"\pgfmathsetmacro\h 1", r"\pgfmathsetmacro"),
+            // No macros where options are read.
+            (r"\node[font=\small] {};", r"\small"),
+            (r"\foreach \x [count=\n] in {1} {}", r"\n"),
+            (r"\begin{axis}[xlabel=$\alpha$]\end{axis}", r"\alpha"),
+            (r"\foreach \e in {1} \tikzset{gra\e phics}", r"\e"),
+            (r"\foreach \e in {1} \pgfplotsset{ta\e ble}", r"\e"),
+            (r"\tikzset\x", r"\tikzset"),
+            // Neither a bracket in braces nor a stray parenthesis ends that.
+            (r"\foreach \e in {1} \node[a={]}, gra\e phics] {};", r"\e"),
+            (
+                r"\foreach \e in {1} \node[a={(}, gra\e phics, b={)}] {};",
+                r"\e",
+            ),
+        ] {
+            assert_eq!(check_source(source), Err(refused(token)), "{source}");
+        }
     }
 
     /// No TeX is set up here, so this answer can only come from before any
