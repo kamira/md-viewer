@@ -5,6 +5,7 @@ pub mod d2;
 pub mod pikchr;
 pub mod plantuml;
 pub mod runner;
+pub mod tikz;
 
 use std::path::PathBuf;
 
@@ -69,7 +70,8 @@ pub fn render_job(job: &DiagramJob, env: &DiagramEnv) -> Result<String, DiagramE
     let opts = match job.kind {
         DiagramKind::PlantUml => plantuml::cache_opts(&job.source, env)?,
         DiagramKind::D2 => Some(d2::cache_opts(env)?),
-        DiagramKind::Tikz | DiagramKind::Pikchr => Some(String::new()),
+        DiagramKind::Tikz => tikz::cache_opts(&job.source, env)?,
+        DiagramKind::Pikchr => Some(String::new()),
     };
     let key = opts.map(|opts| Cache::key(kind, &opts, &job.source));
     // The disk copy can be edited or damaged, so it is sanitized again.
@@ -86,11 +88,7 @@ pub fn render_job(job: &DiagramJob, env: &DiagramEnv) -> Result<String, DiagramE
         DiagramKind::Pikchr => pikchr::render(&job.source)?,
         DiagramKind::PlantUml => plantuml::render_plantuml(&job.source, env)?,
         DiagramKind::D2 => d2::render_d2(&job.source, env)?,
-        DiagramKind::Tikz => {
-            return Err(DiagramError::Failed {
-                message: "not implemented".into(),
-            });
-        }
+        DiagramKind::Tikz => tikz::render_tikz(&job.source, env)?,
     };
     let svg = sanitize_svg(&drawn);
     if svg.is_empty() {
@@ -128,10 +126,10 @@ mod tests {
     #[test]
     fn cache_hit_skips_render() {
         let env = env();
-        // TikZ has no backend yet, so only the cache can answer.
+        // Not Pikchr source, so only the cache can answer.
         env.cache
-            .put(&Cache::key("tikz", "", "x -> y"), "<svg><g/></svg>");
-        let svg = render_job(&job(DiagramKind::Tikz, "x -> y"), &env);
+            .put(&Cache::key("pikchr", "", "x -> y"), "<svg><g/></svg>");
+        let svg = render_job(&job(DiagramKind::Pikchr, "x -> y"), &env);
         assert_eq!(svg.as_deref(), Ok("<svg><g/></svg>"));
     }
 
@@ -139,10 +137,10 @@ mod tests {
     fn cache_hit_is_sanitized_again() {
         let env = env();
         env.cache.put(
-            &Cache::key("tikz", "", "x"),
+            &Cache::key("pikchr", "", "x"),
             "<svg><script>x()</script></svg>",
         );
-        let svg = render_job(&job(DiagramKind::Tikz, "x"), &env).unwrap();
+        let svg = render_job(&job(DiagramKind::Pikchr, "x"), &env).unwrap();
         assert!(!svg.contains("script"), "{svg}");
     }
 
@@ -167,16 +165,6 @@ mod tests {
             );
             assert_eq!(env.cache.get(&Cache::key("pikchr", "", source)), None);
         }
-    }
-
-    #[test]
-    fn kinds_without_a_backend_fail() {
-        assert_eq!(
-            render_job(&job(DiagramKind::Tikz, "x"), &env()),
-            Err(DiagramError::Failed {
-                message: "not implemented".into()
-            })
-        );
     }
 
     #[test]
