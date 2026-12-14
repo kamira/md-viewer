@@ -306,8 +306,9 @@ fn check_source(source: &str) -> Result<(), DiagramError> {
     let mut at = 0;
     while let Some(next) = source[at..].chars().next() {
         let rest = &source[at..];
-        // A comment hides what follows from a reader, and `^^5c` is a backslash.
-        for token in ["%", "^^"] {
+        // A comment hides what follows from a reader, `^^5c` is a backslash, and
+        // a `#1` left empty joins what stands on either side of it.
+        for token in ["%", "^^", "#"] {
             if rest.starts_with(token) {
                 return Err(refused(token));
             }
@@ -1323,6 +1324,25 @@ mod tests {
             (r"\foreach \e in {1} \node[label=$\e$] {};", r"\e"),
         ] {
             assert_eq!(check_source(source), Err(refused(token)), "{source}");
+        }
+    }
+
+    /// A style argument is substituted into keys and values, so an empty one
+    /// joins the halves of a word or the slashes of a host.
+    #[test]
+    fn parameters_are_refused() {
+        let reviewed = "\\tikzset{k/.style={/pgfplots/plot gra#1phics={xmin=0,xmax=1,ymin=0,ymax=1},\n\
+                        /pgfplots/plot gra#1phics/src=/#1/attacker/share/a.png}}\n\
+                        \\begin{tikzpicture}\n\\begin{axis}\n\
+                        \\addplot[k={}] coordinates {(0,0)};\n\
+                        \\end{axis}\n\\end{tikzpicture}";
+        for source in [
+            reviewed,
+            r"\tikzset{k/.style={gra#1phics}}",
+            r"\tikzset{k/.style={a=/#1/x}}",
+            r"\tikzset{box/.style={fill=#1}}",
+        ] {
+            assert_eq!(check_source(source), Err(refused("#")), "{source}");
         }
     }
 
