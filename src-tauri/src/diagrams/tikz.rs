@@ -1412,4 +1412,31 @@ mod tests {
         // The line itself, not only the letters, has to be there.
         assert!(svg.contains("stroke"), "{svg}");
     }
+
+    /// The sample document shows every diagram language, and what it asks the
+    /// backend to draw is accepted here.
+    #[test]
+    fn the_sample_document_renders() {
+        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../samples");
+        let markdown = fs::read_to_string(samples.join("showcase.md")).unwrap();
+        let rendered = crate::render::render(
+            &markdown,
+            &crate::render::RenderCtx {
+                doc_dir: samples,
+                image_url_base: "http://mdimg.localhost/".into(),
+            },
+        );
+        assert_eq!(rendered.frontend_diagrams, 5);
+        assert_eq!(rendered.images.len(), 1);
+        assert!(!rendered.html.contains("<script"));
+        assert!(rendered.html.contains("<details>"));
+        let kinds: Vec<String> = rendered
+            .jobs
+            .iter()
+            .map(|job| format!("{:?}", job.kind))
+            .collect();
+        assert_eq!(kinds, ["Pikchr", "PlantUml", "D2", "Tikz"]);
+        crate::diagrams::pikchr::render(&rendered.jobs[0].source).unwrap();
+        check_source(&rendered.jobs[3].source).unwrap();
+    }
 }
