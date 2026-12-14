@@ -115,6 +115,12 @@ fn shown_version(windows: &Windows, label: &str) -> Option<u64> {
     lock(windows).get(label)?.doc.as_ref().map(|d| d.version)
 }
 
+fn tikz_sources(jobs: &[DiagramJob]) -> impl Iterator<Item = &str> {
+    jobs.iter()
+        .filter(|job| matches!(job.kind, DiagramKind::Tikz))
+        .map(|job| job.source.as_str())
+}
+
 type Task = Box<dyn FnOnce() + Send>;
 
 /// A fixed number of threads that run tasks in the order they were queued.
@@ -187,8 +193,13 @@ impl AppState {
         if window.doc.as_ref().is_some_and(|d| d.version > doc.version) {
             return false;
         }
-        if window.doc.as_ref().is_some_and(|d| d.path != doc.path) {
-            window.linked.clear();
+        if let Some(shown) = &window.doc {
+            if shown.path != doc.path {
+                window.linked.clear();
+                window.tikz_once.clear();
+            } else if !tikz_sources(&shown.jobs).eq(tikz_sources(&doc.jobs)) {
+                window.tikz_once.clear();
+            }
         }
         window.doc = Some(doc);
         true
@@ -254,6 +265,14 @@ impl AppState {
         write(path.clone()).await?;
         self.note_exported(label, &path);
         Ok(Some(path.to_string_lossy().into_owned()))
+    }
+
+    /// The watched file at `path` was written, replaced or removed.
+    pub fn file_changed(&self, label: &str, path: &Path) {
+        // "Run once" was for the text the user was looking at.
+        if let Some(window) = lock(&self.windows).get_mut(label) {
+            window.tikz_once.remove(path);
+        }
     }
 
     pub fn image(&self, label: &str, uri_path: &str) -> Option<PathBuf> {
@@ -401,6 +420,9 @@ pub async fn open_document(
     let watcher = {
         let (window, path) = (window.clone(), shown.clone());
         watch::watch(PathBuf::from(&shown), move || {
+            window
+                .state::<AppState>()
+                .file_changed(window.label(), Path::new(&path));
             let _ = window.emit_to(
                 EventTarget::webview_window(window.label()),
                 "document-changed",
@@ -814,6 +836,51 @@ mod tests {
         assert!(!state.tikz_allowed("main", &s, Path::new("b.md")));
         assert!(!state.tikz_allowed("doc-1", &s, Path::new("a.md")));
         assert!(state.settings.read().tikz_trusted_docs.is_empty());
+    }
+
+    /// A window showing `a.md`, whose TikZ was let run once.
+    fn allowed_once() -> (AppState, Vec<DiagramJob>) {
+        let state = state();
+        let jobs = vec![job("dg-0", DiagramKind::Tikz, r"\draw (0,0)--(1,1);")];
+        let version = open(&state, "main", "a.md", jobs.clone());
+        state
+            .allow_tikz("main", Path::new("a.md"), version, false)
+            .unwrap();
+        (state, jobs)
+    }
+
+    fn still_allowed(state: &AppState) -> bool {
+        state.tikz_allowed("main", &Settings::default(), Path::new("a.md"))
+    }
+
+    #[test]
+    fn allowing_once_ends_when_the_window_shows_another_document() {
+        let (state, jobs) = allowed_once();
+        open(&state, "main", "b.md", vec![]);
+        open(&state, "main", "a.md", jobs);
+        assert!(!still_allowed(&state));
+    }
+
+    #[test]
+    fn allowing_once_ends_when_the_file_changes_on_disk() {
+        let (state, _jobs) = allowed_once();
+        state.file_changed("main", Path::new("b.md"));
+        state.file_changed("doc-1", Path::new("a.md"));
+        assert!(still_allowed(&state));
+        state.file_changed("main", Path::new("a.md"));
+        assert!(!still_allowed(&state));
+    }
+
+    // In case no watcher saw the change.
+    #[test]
+    fn allowing_once_ends_when_a_reload_brings_other_tikz() {
+        let (state, jobs) = allowed_once();
+        open(&state, "main", "a.md", jobs);
+        assert!(still_allowed(&state), "nothing changed");
+
+        let other = job("dg-0", DiagramKind::Tikz, r"\draw (0,0)--(2,2);");
+        open(&state, "main", "a.md", vec![other]);
+        assert!(!still_allowed(&state));
     }
 
     #[test]

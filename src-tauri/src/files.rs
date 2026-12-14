@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 /// What opens with its program: documents, data, pictures, sound, video and
 /// archives. A list of what is dangerous could never be complete on Windows.
 const PASSIVE: &str = "md markdown mdown mkd txt log csv tsv json xml yaml yml toml pdf png jpg jpeg \
-    gif webp bmp svg ico mp3 wav ogg mp4 webm mkv docx xlsx pptx odt ods odp zip 7z";
+    gif webp bmp ico mp3 wav ogg mp4 webm mkv docx xlsx pptx odt ods odp zip 7z";
 
 pub const NOT_LOCAL: &str = "不開啟本機磁碟以外的檔案";
 
@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn documents_and_media_open_with_their_program() {
         let listed = "md markdown mdown mkd txt log csv tsv json xml yaml yml toml pdf png jpg jpeg \
-                      gif webp bmp svg ico mp3 wav ogg mp4 webm mkv docx xlsx pptx odt ods odp zip 7z";
+                      gif webp bmp ico mp3 wav ogg mp4 webm mkv docx xlsx pptx odt ods odp zip 7z";
         for ext in listed.split_whitespace() {
             for name in [format!("a.{ext}"), format!("B.{}", ext.to_uppercase())] {
                 let (_keep, root) = folder(&[&name]);
@@ -117,6 +117,8 @@ mod tests {
             "a.msc",
             "a.chm",
             "a.html",
+            // A browser runs the scripts in one.
+            "a.svg",
             "a.docm",
             "a.iso",
             "a.zzzunknown",

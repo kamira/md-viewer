@@ -28,18 +28,9 @@ impl Cache {
         Some(dirs::cache_dir()?.join("md-viewer").join("diagrams"))
     }
 
-    /// The SHA-256 of the three fields, as hex.
+    /// The SHA-256 of the app version and the three fields, as hex.
     pub fn key(kind: &str, opts: &str, source: &str) -> String {
-        let mut hash = Sha256::new();
-        for field in [kind, opts, source] {
-            // The length keeps one field's end apart from the next one's start.
-            hash.update((field.len() as u64).to_le_bytes());
-            hash.update(field.as_bytes());
-        }
-        hash.finalize().iter().fold(String::new(), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        })
+        versioned_key(env!("CARGO_PKG_VERSION"), kind, opts, source)
     }
 
     pub fn get(&self, k: &str) -> Option<String> {
@@ -69,6 +60,19 @@ impl Cache {
     }
 }
 
+fn versioned_key(version: &str, kind: &str, opts: &str, source: &str) -> String {
+    let mut hash = Sha256::new();
+    for field in [version, kind, opts, source] {
+        // The length keeps one field's end apart from the next one's start.
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field.as_bytes());
+    }
+    hash.finalize().iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
+}
+
 /// Writes a temporary file and renames it, so no reader sees half a file.
 fn write_whole(path: &Path, content: &str) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
@@ -93,6 +97,14 @@ mod tests {
         assert_ne!(key, Cache::key("d2", "b", "x -> y"));
         assert_ne!(key, Cache::key("tikz", "a", "x -> y"));
         assert_ne!(key, Cache::key("d2", "a", "x -> z"));
+    }
+
+    // A new version may draw the same source differently.
+    #[test]
+    fn cache_key_changes_with_the_app_version() {
+        let key = |version| versioned_key(version, "d2", "a", "x");
+        assert_ne!(key("0.1.0"), key("0.2.0"));
+        assert_eq!(Cache::key("d2", "a", "x"), key(env!("CARGO_PKG_VERSION")));
     }
 
     #[test]

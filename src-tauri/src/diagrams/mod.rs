@@ -4,6 +4,7 @@ pub mod cache;
 pub mod d2;
 pub mod pikchr;
 pub mod plantuml;
+pub mod refs;
 pub mod runner;
 pub mod tikz;
 
@@ -73,6 +74,12 @@ pub struct DiagramEnv {
 pub fn render_job(job: &DiagramJob, env: &DiagramEnv) -> Result<String, DiagramError> {
     if matches!(job.kind, DiagramKind::Tikz) && !env.tikz_allowed {
         return Err(DiagramError::ConsentRequired);
+    }
+    // These two run without asking, so what they may reach is checked first.
+    match job.kind {
+        DiagramKind::PlantUml => refs::check_plantuml(&job.source)?,
+        DiagramKind::D2 => refs::check_d2(&job.source)?,
+        DiagramKind::Tikz | DiagramKind::Pikchr => {}
     }
     let kind = match job.kind {
         DiagramKind::PlantUml => "plantuml",
@@ -229,6 +236,23 @@ mod tests {
             serde_json::to_string(&DiagramError::ConsentRequired).unwrap(),
             r#"{"type":"consentRequired"}"#
         );
+    }
+
+    // Neither a search for the tool nor the cache may answer first.
+    #[test]
+    fn remote_references_are_refused_before_any_tool() {
+        let env = env();
+        for (kind, source) in [
+            (DiagramKind::PlantUml, "!include //server/a.puml"),
+            (DiagramKind::D2, "...@//server/a"),
+        ] {
+            let result = render_job(&job(kind, source), &env);
+            assert!(
+                matches!(&result, Err(DiagramError::Failed { message })
+                    if message.starts_with("不允許的引用路徑：//server/a")),
+                "{result:?}"
+            );
+        }
     }
 
     #[test]

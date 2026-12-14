@@ -47,7 +47,8 @@ tokio = { version = "1", features = ["sync", "time"] }
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# No `panic = "abort"`: a diagram renderer that panics is caught (`draw` in
+# commands.rs), which needs unwinding.
 strip = true
 
 [target."cfg(windows)".dependencies]

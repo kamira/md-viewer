@@ -16,9 +16,16 @@ use crate::settings::{Settings, Tool, locate, which_on_path};
 pub fn plantuml_args(jar: &Path, doc_dir: &Path, layout: &str) -> Vec<OsString> {
     let mut include_path = OsString::from("-Dplantuml.include.path=");
     include_path.push(doc_dir);
-    let mut args: Vec<OsString> = vec![
-        "-DPLANTUML_SECURITY_PROFILE=ALLOWLIST".into(),
-        include_path,
+    let mut args: Vec<OsString> =
+        vec!["-DPLANTUML_SECURITY_PROFILE=ALLOWLIST".into(), include_path];
+    // What ALLOWLIST lets PlantUML read. The property is a `;` separated list,
+    // so a folder with `;` in its name would allow other folders: none then.
+    if !doc_dir.to_string_lossy().contains(';') {
+        let mut allowed = OsString::from("-Dplantuml.allowlist.path=");
+        allowed.push(doc_dir);
+        args.push(allowed);
+    }
+    args.extend([
         "-Djava.awt.headless=true".into(),
         "-jar".into(),
         jar.into(),
@@ -26,7 +33,7 @@ pub fn plantuml_args(jar: &Path, doc_dir: &Path, layout: &str) -> Vec<OsString> 
         "-pipe".into(),
         "-charset".into(),
         "UTF-8".into(),
-    ];
+    ]);
     if !layout.is_empty() {
         args.push(format!("-Playout={layout}").into());
     }
@@ -121,6 +128,7 @@ mod tests {
         let mut expected = vec![
             "-DPLANTUML_SECURITY_PROFILE=ALLOWLIST",
             "-Dplantuml.include.path=my docs",
+            "-Dplantuml.allowlist.path=my docs",
             "-Djava.awt.headless=true",
             "-jar",
             "p.jar",
@@ -132,6 +140,17 @@ mod tests {
         assert_eq!(strings(&plantuml_args(jar, doc_dir, "")), expected);
         expected.push("-Playout=smetana");
         assert_eq!(strings(&plantuml_args(jar, doc_dir, "smetana")), expected);
+    }
+
+    // `;` separates the folders of an allowlist.
+    #[test]
+    fn a_folder_that_reads_as_two_is_not_allowlisted() {
+        let args = plantuml_args(Path::new("p.jar"), Path::new("a;b"), "");
+        assert!(
+            !strings(&args)
+                .iter()
+                .any(|a| a.starts_with("-Dplantuml.allowlist.path"))
+        );
     }
 
     #[test]
