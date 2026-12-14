@@ -13,7 +13,7 @@ import {
   type BackendResult,
   type Theme,
 } from './diagrams';
-import { classifyHref, fileName, History, isExecutable } from './nav';
+import { classifyHref, fileName, History } from './nav';
 import { resizableToc, setTocWidth, showEmpty, showToast, type Shell } from './ui/shell';
 import { activeHeadingId, buildToc, type TocEntry } from './ui/toc';
 
@@ -96,6 +96,8 @@ export class Viewer {
   private latest = 0;
   /** The page on screen changed while another one was loading. */
   private stale = false;
+  /** A load was given up on, which the backend may still have carried out. */
+  private overtaken = false;
   /** Where to be while the page is still growing, and where that put us. */
   private settling?: { place: Place; at: number };
   private theme: ThemeSetting = 'system';
@@ -175,6 +177,7 @@ export class Viewer {
 
   private async load(request: Request): Promise<void> {
     const id = ++this.latest;
+    if (this.request) this.overtaken = true;
     this.request = request;
     let payload: DocumentPayload;
     try {
@@ -185,7 +188,7 @@ export class Viewer {
     }
     if (id !== this.latest || (this.doc && payload.version < this.doc.version)) return;
     this.request = undefined;
-    this.stale = false;
+    this.stale = this.overtaken = false;
     await this.render(payload, request);
   }
 
@@ -196,9 +199,11 @@ export class Viewer {
     this.toast(String(error));
     if (!this.doc) {
       void this.host.invoke<Settings>('get_settings').then((s) => this.showEmpty(s.recent_files));
-    } else if (this.stale) {
-      this.stale = false;
-      this.onDocumentChanged(this.doc.path);
+    } else if (this.stale || this.overtaken) {
+      // Also puts the backend back on the page that is on screen.
+      const kind = this.stale ? 'changed' : 'reload';
+      this.stale = this.overtaken = false;
+      void this.load({ path: this.doc.path, place: { scrollY: 0 }, kind });
     }
   }
 
@@ -295,9 +300,10 @@ export class Viewer {
   }
 
   private async allowTikz(always: boolean): Promise<void> {
-    const version = this.doc?.version ?? 0;
+    if (!this.doc) return;
+    const { path, version } = this.doc;
     try {
-      await this.host.invoke('allow_tikz', { always });
+      await this.host.invoke('allow_tikz', { path, version, always });
     } catch (error) {
       const waiting = this.shell.document.querySelectorAll<HTMLElement>(
         '.diagram[data-lang="tikz"][data-state="pending"][data-consent="allowed"]',
@@ -328,8 +334,13 @@ export class Viewer {
     if (this.doc !== from) return;
     if (target.type === 'markdown') await this.open(target.path, target.fragment ?? undefined);
     else if (target.type === 'missing') this.toast(`找不到 ${target.path}`);
-    else if (isExecutable(target.path)) this.toast(`不開啟可執行檔：${fileName(target.path)}`);
-    else await this.attempt(this.host.invoke('open_file', { path: target.path }));
+    else await this.attempt(this.openFile(target.path));
+  }
+
+  private async openFile(path: string): Promise<void> {
+    // The backend decides: open it, or only show where it is.
+    const done = await this.host.invoke<'opened' | 'revealed'>('open_file', { path });
+    if (done === 'revealed') this.shell.statusRefresh.textContent = `已在資料夾中顯示：${fileName(path)}`;
   }
 
   async pickAndOpen(): Promise<void> {

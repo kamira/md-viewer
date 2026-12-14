@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod diagrams;
 pub mod document;
+pub mod files;
 pub mod images;
 pub mod render;
 pub mod sanitize;
@@ -34,35 +35,6 @@ fn navigation_guard() -> TauriPlugin<Wry> {
         .build()
 }
 
-/// Extensions that run something when a file is opened.
-const EXECUTABLE: &str =
-    "exe bat cmd com ps1 psm1 vbs vbe js jse wsf wsh msi msp lnk scr hta cpl reg jar appx msix";
-
-fn is_executable(path: &Path) -> bool {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    // Windows drops trailing dots and spaces from a name.
-    let name = name.trim_end_matches(['.', ' ']);
-    // A `:` names an alternate data stream, which hides the real extension.
-    name.contains(':')
-        || name.rsplit_once('.').is_some_and(|(_, ext)| {
-            EXECUTABLE
-                .split(' ')
-                .any(|known| known.eq_ignore_ascii_case(ext))
-        })
-}
-
-/// Opens a file a document links to with its program. Here rather than through
-/// the opener's permission, which would let the page open any path at all.
-#[tauri::command]
-fn open_file(path: String) -> Result<(), String> {
-    let file = Path::new(&path);
-    if is_executable(file) {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        return Err(format!("不開啟可執行檔：{name}"));
-    }
-    tauri_plugin_opener::open_path(file, None::<&str>).map_err(|e| format!("無法開啟檔案：{e}"))
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::new(SettingsStore::new(settings::load, settings::save));
@@ -93,7 +65,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            open_file,
+            commands::open_file,
             commands::open_document,
             commands::allow_tikz,
             commands::resolve_link,
@@ -144,7 +116,11 @@ mod tests {
 
     #[test]
     fn the_window_stays_on_the_application() {
-        for url in ["tauri://localhost/", "http://tauri.localhost/index.html", "https://tauri.localhost/#a"] {
+        for url in [
+            "tauri://localhost/",
+            "http://tauri.localhost/index.html",
+            "https://tauri.localhost/#a",
+        ] {
             assert!(allowed(url, None), "{url}");
         }
         for url in [
@@ -167,25 +143,5 @@ mod tests {
         assert!(!allowed("http://localhost:1421/", dev));
         assert!(!allowed("http://example.com:1420/", dev));
         assert!(!allowed("https://localhost:1420/", dev));
-    }
-
-    #[test]
-    fn executables_are_not_opened() {
-        let listed = "exe bat cmd com ps1 psm1 vbs vbe js jse wsf wsh msi msp lnk scr hta cpl reg jar appx msix";
-        for ext in listed.split(' ') {
-            assert!(is_executable(Path::new(&format!("a.{ext}"))), "{ext}");
-            assert!(is_executable(Path::new(&format!("A.{}", ext.to_uppercase()))), "{ext}");
-        }
-        for path in ["a.exe.", "a.exe ", "a.exe. .", "a.exe::$DATA", "a.txt:b.exe", ".bat"] {
-            assert!(is_executable(Path::new(path)), "{path}");
-        }
-        for path in ["a.txt", "a.png", "exe", "x.exe/readme", "a.json"] {
-            assert!(!is_executable(Path::new(path)), "{path}");
-        }
-    }
-
-    #[test]
-    fn open_file_refuses_an_executable_before_touching_it() {
-        assert_eq!(open_file("gone/run.BAT".into()), Err("不開啟可執行檔：run.BAT".into()));
     }
 }

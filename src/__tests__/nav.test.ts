@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { classifyHref, History, installLinkHandler, isExecutable } from '../nav';
+import { classifyHref, History, installLinkHandler } from '../nav';
 
 describe('History', () => {
   const entry = (path: string) => ({ path, scrollY: 0 });
@@ -56,27 +56,6 @@ describe('classifyHref', () => {
     ['javascript:alert(1)', 'local'],
   ])('%s is %s', (href, kind) => {
     expect(classifyHref(href)).toBe(kind);
-  });
-});
-
-describe('isExecutable', () => {
-  const listed = '.exe .bat .cmd .com .ps1 .psm1 .vbs .vbe .js .jse .wsf .wsh .msi .msp .lnk .scr .hta .cpl .reg .jar .appx .msix';
-
-  it.each(listed.split(' '))('refuses %s in any case', (ext) => {
-    expect(isExecutable(`D:\\我的 文件\\a${ext}`)).toBe(true);
-    expect(isExecutable(`/x/A${ext.toUpperCase()}`)).toBe(true);
-  });
-
-  it('sees through what Windows ignores in a name', () => {
-    for (const path of ['a.exe.', 'a.exe ', 'a.exe. .', 'a.exe::$DATA', 'a.txt:b.exe', 'C:\\d\\.bat']) {
-      expect(isExecutable(path), path).toBe(true);
-    }
-  });
-
-  it('lets other files through', () => {
-    for (const path of ['C:\\d\\a.txt', 'a.png', 'exe', 'C:\\x.exe\\readme', 'a.json']) {
-      expect(isExecutable(path), path).toBe(false);
-    }
   });
 });
 

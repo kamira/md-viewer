@@ -293,14 +293,25 @@ describe('links', () => {
     expect(scrolled.map((e) => e.id)).toEqual(['安裝']);
   });
 
-  it('opens another file with its program, but never an executable', async () => {
+  it('leaves it to the backend to open another file, and says when it only showed it', async () => {
+    let how = 'opened';
+    replies.open_file = () => how;
     replies.resolve_link = () => ({ type: 'other', path: 'D:\\d\\x.pdf' });
     await viewer.followLink('x.pdf');
     expect(called('open_file')).toEqual([{ path: 'D:\\d\\x.pdf' }]);
-    replies.resolve_link = () => ({ type: 'other', path: 'D:\\d\\run.BAT' });
-    await viewer.followLink('run.BAT');
-    expect(called('open_file').length).toBe(1);
-    expect(shell.toast.textContent).toContain('不開啟可執行檔：run.BAT');
+    expect(shell.statusRefresh.textContent).toBe('');
+    how = 'revealed';
+    replies.resolve_link = () => ({ type: 'other', path: 'D:\\d\\LICENSE' });
+    await viewer.followLink('LICENSE');
+    expect(called('open_file').length).toBe(2);
+    expect(shell.statusRefresh.textContent).toBe('已在資料夾中顯示：LICENSE');
+  });
+
+  it('shows why a file could not be opened', async () => {
+    replies.open_file = () => Promise.reject('不開啟網路上的檔案');
+    replies.resolve_link = () => ({ type: 'other', path: 'D:\\d\\x.pdf' });
+    await viewer.followLink('x.pdf');
+    expect(shell.toast.textContent).toContain('不開啟網路上的檔案');
   });
 
   it('says what it cannot find', async () => {
@@ -317,11 +328,39 @@ describe('TikZ consent', () => {
     viewer.onDiagramReady({ version: 1, id: 'dg-0', error: { type: 'consentRequired' } });
     shell.document.querySelector<HTMLElement>('.diagram-always')!.click();
     await settle();
-    expect(called('allow_tikz')).toEqual([{ always: true }]);
+    expect(called('allow_tikz')).toEqual([{ path: A, version: 1, always: true }]);
     const [tikz, d2] = shell.document.querySelectorAll<HTMLElement>('.diagram');
     expect(tikz.dataset.state).toBe('error');
     expect(tikz.textContent).toContain('無法儲存設定：x');
     expect(d2.dataset.state).toBe('pending');
+  });
+});
+
+describe('backend and page', () => {
+  it('reads the page on screen again when a failed open overtook another', async () => {
+    await show(A);
+    void viewer.open('D:\\d\\slow.md');
+    void viewer.open(B);
+    await opens[2].fail('x');
+    expect(opens[3].path).toBe(A);
+    shell.content.scrollTop = 70;
+    await opens[3].done();
+    await opens[1].done();
+    expect(shown()).toBe(A);
+    expect(shell.content.scrollTop).toBe(70);
+    expect(shell.back.disabled).toBe(true);
+  });
+
+  it('does not read again after a failure that overtook nothing, or twice', async () => {
+    await show(A);
+    void viewer.open(B);
+    await last(opens).fail('x');
+    expect(opens.length).toBe(2);
+    void viewer.open(B);
+    void viewer.open(B);
+    await last(opens).fail('x');
+    await last(opens).fail('gone');
+    expect(opens.length).toBe(5);
   });
 });
 

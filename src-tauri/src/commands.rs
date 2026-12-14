@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
 use crate::diagrams::cache::Cache;
 use crate::diagrams::{DiagramEnv, DiagramError, render_job};
 use crate::document::{read_markdown, word_count};
+use crate::files::{self, Action};
 use crate::images;
 use crate::render::{DiagramJob, DiagramKind, RenderCtx, TocEntry, render};
 use crate::settings::{self, Settings, Theme};
@@ -99,6 +100,9 @@ struct WindowState {
     doc: Option<OpenDoc>,
     /// Documents whose TikZ the user let run once.
     tikz_once: HashSet<PathBuf>,
+    /// The files that links of the shown document were resolved to: all that
+    /// `open_file` may touch.
+    linked: HashSet<PathBuf>,
 }
 
 type Windows = Arc<Mutex<HashMap<String, WindowState>>>;
@@ -179,8 +183,33 @@ impl AppState {
         if window.doc.as_ref().is_some_and(|d| d.version > doc.version) {
             return false;
         }
+        if window.doc.as_ref().is_some_and(|d| d.path != doc.path) {
+            window.linked.clear();
+        }
         window.doc = Some(doc);
         true
+    }
+
+    /// Where a link leads. A file link of the shown document is remembered.
+    pub fn resolve_link(&self, label: &str, from: &str, href: &str) -> LinkTarget {
+        let target = link_target(from, href);
+        if let LinkTarget::Other { path } = &target
+            && let Some(window) = lock(&self.windows).get_mut(label)
+            && window
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.path == Path::new(from))
+        {
+            window.linked.insert(path.into());
+        }
+        target
+    }
+
+    /// Whether a link of the document the window shows led to `path`.
+    pub fn linked(&self, label: &str, path: &Path) -> bool {
+        lock(&self.windows)
+            .get(label)
+            .is_some_and(|w| w.linked.contains(path))
     }
 
     pub fn image(&self, label: &str, uri_path: &str) -> Option<PathBuf> {
@@ -202,35 +231,40 @@ impl AppState {
     }
 
     /// Records the user's consent for the window's document and returns what to
-    /// draw again: its version, its path and its TikZ jobs.
+    /// draw again: its TikZ jobs. `path` and `version` say which document the
+    /// user was looking at; the consent is for no other.
     pub fn allow_tikz(
         &self,
         label: &str,
+        path: &Path,
+        version: u64,
         always: bool,
-    ) -> Result<(u64, PathBuf, Vec<DiagramJob>), String> {
+    ) -> Result<Vec<DiagramJob>, String> {
         // One lock, so consent goes to the document whose jobs are returned.
-        let (version, path, jobs) = {
+        let jobs = {
             let mut windows = lock(&self.windows);
             let window = windows.get_mut(label).ok_or("尚未開啟文件")?;
             let doc = window.doc.as_ref().ok_or("尚未開啟文件")?;
+            if doc.version != version || doc.path != path {
+                return Err("畫面上的文件已變更，未執行 TikZ".into());
+            }
             let jobs: Vec<DiagramJob> = doc
                 .jobs
                 .iter()
                 .filter(|job| matches!(job.kind, DiagramKind::Tikz))
                 .cloned()
                 .collect();
-            let (version, path) = (doc.version, doc.path.clone());
             if !always {
-                window.tikz_once.insert(path.clone());
+                window.tikz_once.insert(path.to_path_buf());
             }
-            (version, path, jobs)
+            jobs
         };
         if always {
             self.settings
-                .modify(|s| settings::trust_tikz(s, &path))
+                .modify(|s| settings::trust_tikz(s, path))
                 .map_err(|e| format!("無法儲存設定：{e}"))?;
         }
-        Ok((version, path, jobs))
+        Ok(jobs)
     }
 
     /// Draws `jobs` in the background and hands each result to `emit`, skipping
@@ -387,10 +421,13 @@ pub async fn open_document(
 pub fn allow_tikz(
     window: WebviewWindow,
     state: State<'_, AppState>,
+    path: String,
+    version: u64,
     always: bool,
 ) -> Result<(), String> {
     let label = window.label();
-    let (version, path, jobs) = state.allow_tikz(label, always)?;
+    let path = PathBuf::from(path);
+    let jobs = state.allow_tikz(label, &path, version, always)?;
     send_diagrams(window.app_handle(), label, version, &path, jobs);
     Ok(())
 }
@@ -464,8 +501,40 @@ pub struct DocumentPayload {
 
 /// Where the link `href` in the document `from` leads.
 #[tauri::command]
-pub fn resolve_link(from: String, href: String) -> LinkTarget {
-    let decoded = percent_decode_str(&href).decode_utf8_lossy();
+pub fn resolve_link(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    from: String,
+    href: String,
+) -> LinkTarget {
+    state.resolve_link(window.label(), &from, &href)
+}
+
+/// Opens a file the document links to with its program, or only shows it in its
+/// folder. Here rather than through the opener's permission, which would let the
+/// page open any path at all.
+#[tauri::command]
+pub fn open_file(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<&'static str, String> {
+    let path = PathBuf::from(path);
+    if !state.linked(window.label(), &path) {
+        return Err("文件中沒有這個連結".into());
+    }
+    match files::action_for(&path)? {
+        Action::Open(file) => tauri_plugin_opener::open_path(file, None::<&str>)
+            .map(|()| "opened")
+            .map_err(|e| format!("無法開啟檔案：{e}")),
+        Action::Reveal(file) => tauri_plugin_opener::reveal_item_in_dir(file)
+            .map(|()| "revealed")
+            .map_err(|e| format!("無法在資料夾中顯示：{e}")),
+    }
+}
+
+fn link_target(from: &str, href: &str) -> LinkTarget {
+    let decoded = percent_decode_str(href).decode_utf8_lossy();
     let (file, fragment) = match decoded.split_once('#') {
         Some((file, fragment)) => (file, Some(fragment.to_string())),
         None => (&*decoded, None),
@@ -480,7 +549,7 @@ pub fn resolve_link(from: String, href: String) -> LinkTarget {
         };
     }
 
-    let from = Path::new(&from);
+    let from = Path::new(from);
     let joined = match (file.is_empty(), from.parent()) {
         (true, _) => from.to_path_buf(),
         (false, Some(dir)) => dir.join(file),
@@ -641,8 +710,9 @@ mod tests {
         let s = Settings::default();
         assert!(!state.tikz_allowed("main", &s, Path::new("a.md")));
 
-        let (v, path, jobs) = state.allow_tikz("main", false).unwrap();
-        assert_eq!((v, path), (version, PathBuf::from("a.md")));
+        let jobs = state
+            .allow_tikz("main", Path::new("a.md"), version, false)
+            .unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].id, "dg-1");
 
@@ -655,8 +725,10 @@ mod tests {
     #[test]
     fn allowing_always_is_saved() {
         let state = state();
-        open(&state, "main", "a.md", vec![]);
-        state.allow_tikz("main", true).unwrap();
+        let version = open(&state, "main", "a.md", vec![]);
+        state
+            .allow_tikz("main", Path::new("a.md"), version, true)
+            .unwrap();
         let s = state.settings.read();
         assert_eq!(s.tikz_trusted_docs, ["a.md"]);
         assert!(state.tikz_allowed("doc-1", &s, Path::new("a.md")));
@@ -664,7 +736,65 @@ mod tests {
 
     #[test]
     fn allowing_needs_an_open_document() {
-        assert!(state().allow_tikz("main", false).is_err());
+        assert!(
+            state()
+                .allow_tikz("main", Path::new("a.md"), 1, false)
+                .is_err()
+        );
+    }
+
+    // The frontend may still show what the backend has already moved on from.
+    #[test]
+    fn consent_is_only_for_the_document_and_version_on_screen() {
+        let state = state();
+        let shown = open(&state, "main", "x.md", vec![]);
+        let now = open(&state, "main", "a.md", vec![]);
+        for (path, version) in [("x.md", shown), ("a.md", shown), ("x.md", now)] {
+            for always in [false, true] {
+                assert!(
+                    state
+                        .allow_tikz("main", Path::new(path), version, always)
+                        .is_err(),
+                    "{path} {version}"
+                );
+            }
+        }
+        let s = state.settings.read();
+        assert!(s.tikz_trusted_docs.is_empty());
+        assert!(!state.tikz_allowed("main", &s, Path::new("a.md")));
+        assert!(!state.tikz_allowed("main", &s, Path::new("x.md")));
+    }
+
+    #[test]
+    fn only_what_the_shown_document_links_to_may_be_opened() {
+        let dir = tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, "").unwrap();
+            path
+        };
+        let (a, b, x) = (file("a.md"), file("b.md"), file("x.txt"));
+        let from = a.to_str().unwrap();
+        let state = state();
+        open(&state, "main", from, vec![]);
+        open(&state, "doc-1", b.to_str().unwrap(), vec![]);
+        assert!(!state.linked("main", &x));
+
+        // Asked for a document this window does not show.
+        state.resolve_link("doc-1", from, "x.txt");
+        assert!(!state.linked("doc-1", &x));
+
+        let LinkTarget::Other { path } = state.resolve_link("main", from, "x.txt") else {
+            panic!("not a file link");
+        };
+        assert!(state.linked("main", Path::new(&path)));
+        assert!(!state.linked("doc-1", Path::new(&path)));
+
+        // Reading the same document again keeps it; another one does not.
+        open(&state, "main", from, vec![]);
+        assert!(state.linked("main", Path::new(&path)));
+        open(&state, "main", b.to_str().unwrap(), vec![]);
+        assert!(!state.linked("main", Path::new(&path)));
     }
 
     fn results(
@@ -730,7 +860,7 @@ mod tests {
         }
         let from = docs.join("index.md").to_str().unwrap().to_string();
         let base = root.path().to_path_buf();
-        (resolve_link(from, href.to_string()), base, root)
+        (link_target(&from, href), base, root)
     }
 
     fn text(path: PathBuf) -> String {
@@ -798,7 +928,7 @@ mod tests {
         let path = file.to_str().unwrap().replace('\\', "/");
         for prefix in ["//%3F/", "%5C%5C%3F%5C", "/%5C%3F/"] {
             let href = format!("{prefix}{path}");
-            let target = resolve_link(text(file.clone()), href.clone());
+            let target = link_target(&text(file.clone()), &href);
             assert!(
                 matches!(target, LinkTarget::Missing { .. }),
                 "{href}: {target:?}"

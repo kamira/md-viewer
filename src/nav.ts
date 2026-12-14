@@ -1,4 +1,4 @@
-// Where links lead, what may be opened, and the pages visited.
+// Where links lead, and the pages visited.
 
 export interface Entry {
   path: string;
@@ -54,22 +54,8 @@ export function classifyHref(href: string): 'fragment' | 'external' | 'local' {
   return 'local';
 }
 
-const EXECUTABLE = new Set(
-  'exe bat cmd com ps1 psm1 vbs vbe js jse wsf wsh msi msp lnk scr hta cpl reg jar appx msix'.split(' '),
-);
-
 export function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
-}
-
-/** Whether opening `path` could run it. The backend checks the same again. */
-export function isExecutable(path: string): boolean {
-  // Windows drops trailing dots and spaces from a name.
-  const name = fileName(path).replace(/[. ]+$/, '');
-  // A `:` names an alternate data stream, which hides the real extension.
-  if (name.includes(':') && !/^[a-z]:$/i.test(name)) return true;
-  const dot = name.lastIndexOf('.');
-  return dot >= 0 && EXECUTABLE.has(name.slice(dot + 1).toLowerCase());
 }
 
 const XLINK = 'http://www.w3.org/1999/xlink';
