@@ -13,7 +13,6 @@ export interface PrintHost {
   currentPath(): string | undefined;
   /** Shows the page light, redrawing what needs it, or as it was. */
   setPrinting(on: boolean): void;
-  saveDialog(options: { defaultPath: string; filters: { name: string; extensions: string[] }[] }): Promise<string | null>;
   invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
   /** Shows a file, selected, in its folder. */
   reveal(path: string): Promise<void>;
@@ -131,24 +130,21 @@ export async function printDocument(): Promise<void> {
 }
 
 export async function exportPdf(currentPath: string): Promise<void> {
-  await exclusively(async () => {
-    const outPath = await host.saveDialog({
-      defaultPath: `${currentPath.replace(/\.(md|markdown)$/i, '')}.pdf`,
-      filters: [{ name: 'PDF', extensions: ['pdf'] }],
-    });
-    if (!outPath) return;
-    await asPrinted(async () => {
-      // The keyboard and the file watcher work behind the dialogs.
+  await exclusively(() =>
+    asPrinted(async () => {
+      // The keyboard and the file watcher work behind the dialog.
       if (host.currentPath() !== currentPath) throw '畫面上的文件已變更，未匯出 PDF';
+      let written: unknown;
       try {
-        await host.invoke('export_pdf', { outPath });
+        // The backend asks for the file: the page does not get to name one.
+        written = await host.invoke('export_pdf');
       } catch (error) {
         if (error !== 'unsupported') throw error;
         return systemPrint();
       }
-      exported(outPath);
-    });
-  });
+      if (typeof written === 'string') exported(written);
+    }),
+  );
 }
 
 function exported(path: string): void {

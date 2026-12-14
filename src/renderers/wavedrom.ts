@@ -63,7 +63,11 @@ const render: Renderer = async (src, el, theme) => {
   // whole page: a shadow root keeps them in. A document's own labels can add
   // styles too, so the box also stops them painting outside it.
   const host = document.createElement('div');
-  host.attachShadow({ mode: 'open' }).append(document.importNode(sanitized(svg), true));
+  const drawing = document.importNode(sanitized(svg), true) as SVGElement;
+  // Paper cannot scroll, and no style sheet of the page reaches in here.
+  drawing.style.maxWidth = '100%';
+  drawing.style.height = 'auto';
+  host.attachShadow({ mode: 'open' }).append(drawing);
   el.style.contain = 'paint';
   el.replaceChildren(host);
 };

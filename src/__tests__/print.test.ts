@@ -82,7 +82,6 @@ const OUT = 'D:\\我的 文件\\architecture.pdf';
 let shell: Shell;
 let path: string | undefined;
 let log: unknown[];
-let chosen: string | null;
 let backend: (command: string) => Promise<unknown>;
 
 beforeEach(() => {
@@ -91,8 +90,8 @@ beforeEach(() => {
   shell = createShell(root);
   path = DOC;
   log = [];
-  chosen = OUT;
-  backend = async () => undefined;
+  // The backend asks for the file and answers with the one it wrote.
+  backend = async (command) => (command === 'export_pdf' ? OUT : undefined);
   window.print = () => {
     log.push('window.print');
     window.dispatchEvent(new Event('afterprint'));
@@ -101,12 +100,8 @@ beforeEach(() => {
     shell,
     currentPath: () => path,
     setPrinting: (on) => log.push(on ? 'light' : 'restore'),
-    saveDialog: async (options) => {
-      log.push(['save', options]);
-      return chosen;
-    },
     invoke: (command, args) => {
-      log.push([command, args]);
+      log.push(args === undefined ? command : [command, args]);
       return backend(command);
     },
     reveal: async (file) => void log.push(['reveal', file]),
@@ -199,29 +194,18 @@ describe('printDocument', () => {
 });
 
 describe('exportPdf', () => {
-  const saved = [
-    'save',
-    { defaultPath: 'D:\\我的 文件\\architecture.pdf', filters: [{ name: 'PDF', extensions: ['pdf'] }] },
-  ];
-
-  it('asks for a file beside the document and exports to it alone', async () => {
+  it('leaves the choice of file to the backend and names what it wrote', async () => {
     await exportPdf(DOC);
-    expect(log).toEqual([saved, 'light', ['export_pdf', { outPath: OUT }], 'restore']);
+    // No path goes from the page.
+    expect(log).toEqual(['light', 'export_pdf', 'restore']);
     expect(shell.toast.hidden).toBe(false);
     expect(shell.toast.textContent).toContain('已匯出 architecture.pdf');
   });
 
-  it('replaces the Markdown extension whatever its case', async () => {
-    path = 'D:\\d\\a.b.MARKDOWN';
-    chosen = null;
-    await exportPdf(path);
-    expect(log).toEqual([['save', { defaultPath: 'D:\\d\\a.b.pdf', filters: [{ name: 'PDF', extensions: ['pdf'] }] }]]);
-  });
-
-  it('does nothing when no file is chosen', async () => {
-    chosen = null;
+  it('says nothing when no file is chosen', async () => {
+    backend = async () => null;
     await exportPdf(DOC);
-    expect(log).toEqual([saved]);
+    expect(log).toEqual(['light', 'export_pdf', 'restore']);
     expect(shell.toast.hidden).toBe(true);
   });
 
@@ -232,7 +216,7 @@ describe('exportPdf', () => {
     expect(dialog()?.textContent).toContain('等待 1 張圖表完成…');
     press('取消');
     await exporting;
-    expect(log).toEqual([saved, 'light', 'restore']);
+    expect(log).toEqual(['light', 'restore']);
   });
 
   it('opens or shows the exported file from the notice', async () => {
@@ -266,7 +250,7 @@ describe('exportPdf', () => {
   it('falls back to the print dialog where the backend cannot export', async () => {
     backend = async () => Promise.reject('unsupported');
     await exportPdf(DOC);
-    expect(log).toEqual([saved, 'light', ['export_pdf', { outPath: OUT }], 'window.print', 'restore']);
+    expect(log).toEqual(['light', 'export_pdf', 'window.print', 'restore']);
     expect(shell.toast.hidden).toBe(true);
   });
 
@@ -277,7 +261,7 @@ describe('exportPdf', () => {
     path = 'D:\\d\\other.md';
     finish(shell.document.firstElementChild!);
     await exporting;
-    expect(log).toEqual([saved, 'light', 'restore']);
+    expect(log).toEqual(['light', 'restore']);
     expect(shell.toast.textContent).toBe('畫面上的文件已變更，未匯出 PDF');
   });
 });

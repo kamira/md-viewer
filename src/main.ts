@@ -2,7 +2,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { open, save } from '@tauri-apps/plugin-dialog';
+import { open } from '@tauri-apps/plugin-dialog';
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import type { BackendResult } from './diagrams';
 import { installLinkHandler } from './nav';
@@ -30,7 +30,6 @@ initPrinting({
   shell,
   currentPath: () => viewer.path,
   setPrinting: (on) => viewer.setPrinting(on),
-  saveDialog: (options) => save(options),
   invoke,
   reveal: (path) => revealItemInDir(path),
 });

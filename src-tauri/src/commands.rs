@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::diagrams::cache::Cache;
 use crate::diagrams::{DiagramEnv, DiagramError, render_job};
@@ -220,6 +221,39 @@ impl AppState {
         if let Some(window) = lock(&self.windows).get_mut(label) {
             window.exported.insert(path.into());
         }
+    }
+
+    fn shown_path(&self, label: &str) -> Option<PathBuf> {
+        Some(lock(&self.windows).get(label)?.doc.as_ref()?.path.clone())
+    }
+
+    /// Exports the window's document: `ask` gets the folder and the file name to
+    /// offer, and `write` only the file that was chosen there.
+    pub async fn export<A, W>(
+        &self,
+        label: &str,
+        ask: impl FnOnce(PathBuf, String) -> A,
+        write: impl FnOnce(PathBuf) -> W,
+    ) -> Result<Option<String>, String>
+    where
+        A: Future<Output = Option<PathBuf>>,
+        W: Future<Output = Result<(), String>>,
+    {
+        let doc = self.shown_path(label).ok_or("尚未開啟文件")?;
+        let dir = doc.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut name = doc.file_stem().unwrap_or_default().to_os_string();
+        name.push(".pdf");
+        let Some(path) = ask(dir, name.to_string_lossy().into_owned()).await else {
+            return Ok(None);
+        };
+        // The dialog can stay open for long.
+        if self.shown_path(label) != Some(doc) {
+            return Err("畫面上的文件已變更，未匯出 PDF".into());
+        }
+        check_pdf_path(&path)?;
+        write(path.clone()).await?;
+        self.note_exported(label, &path);
+        Ok(Some(path.to_string_lossy().into_owned()))
     }
 
     pub fn image(&self, label: &str, uri_path: &str) -> Option<PathBuf> {
@@ -543,8 +577,7 @@ pub fn open_file(
     }
 }
 
-/// The page asks for the export, so the backend makes sure that only a PDF
-/// gets written.
+/// The dialog lets any name be typed; only a PDF gets written.
 fn check_pdf_path(path: &Path) -> Result<(), String> {
     let pdf = path
         .extension()
@@ -556,16 +589,42 @@ fn check_pdf_path(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Writes the window's page to `out_path`, the file the user chose.
-#[tauri::command]
-pub async fn export_pdf(window: WebviewWindow, out_path: String) -> Result<(), String> {
-    let path = PathBuf::from(out_path);
-    check_pdf_path(&path)?;
-    pdf::export(&window, &path).await?;
+/// The user's choice of a file to export to, offered as `name` in `dir`.
+async fn ask_pdf_path(window: &WebviewWindow, dir: PathBuf, name: String) -> Option<PathBuf> {
+    let (chosen, choice) = tokio::sync::oneshot::channel();
     window
-        .state::<AppState>()
-        .note_exported(window.label(), &path);
-    Ok(())
+        .dialog()
+        .file()
+        .set_parent(window)
+        .add_filter("PDF", &["pdf"])
+        .set_directory(dir)
+        .set_file_name(name)
+        .save_file(move |path| {
+            let _ = chosen.send(path);
+        });
+    choice.await.ok().flatten()?.into_path().ok()
+}
+
+/// Writes the window's page to a PDF file that the user chooses, and returns
+/// its path, or nothing if the user chose none. The page names no path, so it
+/// cannot have a file written anywhere else.
+#[tauri::command]
+pub async fn export_pdf(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    // Before asking for a file that could not be written.
+    if cfg!(not(windows)) {
+        return Err("unsupported".into());
+    }
+    let window = &window;
+    state
+        .export(
+            window.label(),
+            |dir, name| ask_pdf_path(window, dir, name),
+            |path| async move { pdf::export(window, &path).await },
+        )
+        .await
 }
 
 fn link_target(from: &str, href: &str) -> LinkTarget {
@@ -852,6 +911,76 @@ mod tests {
         for bad in ["D:/d/a.md", "D:/d/pdf", "D:/d/a.pdf.exe", "a.pdf", ""] {
             assert!(check_pdf_path(Path::new(bad)).is_err(), "{bad}");
         }
+    }
+
+    struct Exported {
+        /// The folder and name the dialog was given.
+        offered: Option<(PathBuf, String)>,
+        written: Vec<PathBuf>,
+        outcome: Result<Option<String>, String>,
+    }
+
+    /// Runs an export whose dialog answers `answer`.
+    fn export(state: &AppState, answer: Option<&str>, meanwhile: impl FnOnce()) -> Exported {
+        let (mut offered, mut written) = (None, Vec::new());
+        let outcome = tauri::async_runtime::block_on(state.export(
+            "main",
+            |dir, name| {
+                offered = Some((dir, name));
+                meanwhile();
+                std::future::ready(answer.map(PathBuf::from))
+            },
+            |path| {
+                written.push(path);
+                std::future::ready(Ok(()))
+            },
+        ));
+        Exported {
+            offered,
+            written,
+            outcome,
+        }
+    }
+
+    #[test]
+    fn export_offers_the_documents_name_and_writes_the_chosen_file() {
+        let state = state();
+        open(&state, "main", "D:/我的 文件/a.b.md", vec![]);
+        let done = export(&state, Some("D:/out/c.pdf"), || {});
+        assert_eq!(
+            done.offered,
+            Some((PathBuf::from("D:/我的 文件"), "a.b.pdf".into()))
+        );
+        assert_eq!(done.written, [PathBuf::from("D:/out/c.pdf")]);
+        assert_eq!(done.outcome, Ok(Some("D:/out/c.pdf".into())));
+        assert!(state.linked("main", Path::new("D:/out/c.pdf")));
+    }
+
+    #[test]
+    fn a_cancelled_export_writes_nothing() {
+        let state = state();
+        open(&state, "main", "D:/d/a.md", vec![]);
+        let done = export(&state, None, || {});
+        assert!(done.written.is_empty());
+        assert_eq!(done.outcome, Ok(None));
+    }
+
+    #[test]
+    fn export_writes_nothing_but_a_pdf_of_the_document_asked_about() {
+        let state = state();
+        let done = export(&state, Some("D:/d/x.pdf"), || {});
+        assert_eq!((done.offered, done.written.len()), (None, 0));
+        assert!(done.outcome.is_err());
+
+        open(&state, "main", "D:/d/a.md", vec![]);
+        let done = export(&state, Some("D:/d/x.txt"), || {});
+        assert!(done.written.is_empty() && done.outcome.is_err());
+
+        let done = export(&state, Some("D:/d/x.pdf"), || {
+            open(&state, "main", "D:/d/b.md", vec![]);
+        });
+        assert!(done.written.is_empty());
+        assert_eq!(done.outcome, Err("畫面上的文件已變更，未匯出 PDF".into()));
     }
 
     fn results(

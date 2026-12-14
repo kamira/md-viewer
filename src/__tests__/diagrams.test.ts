@@ -432,6 +432,15 @@ describe('renderers', () => {
     await expect(run('wavedrom', '{ nothing: 1 }')).rejects.toThrow();
   });
 
+  // Paper cannot scroll, and print styles do not reach into the shadow root.
+  it('wavedrom drawings shrink to the width of the page', async () => {
+    const shadow = (await run('wavedrom', "{ signal: [ { name: 'clk', wave: 'p...' } ] }")).firstElementChild!.shadowRoot!;
+    const svg = shadow.querySelector('svg')!;
+    expect(svg.style.maxWidth).toBe('100%');
+    expect(svg.style.height).toBe('auto');
+    expect(svg.getAttribute('viewBox')).toBeTruthy();
+  });
+
   // Its skin styles bare `text`, and `<use>` shapes need those rules unchanged.
   it('wavedrom styles stay inside its own drawing', async () => {
     const source = "{ signal: [ { name: ['style', {}, 'body { display: none }'], wave: 'p' } ] }";
