@@ -96,7 +96,13 @@ PlantUML、D2 和 TeX **要自己另外安裝**，只有用到對應的圖表時
 ## 已知限制
 
 - 直接寫 HTML `<img>` 引用本機圖片不會顯示，請改用 Markdown 語法 `![](路徑)`。
-- TikZ 要同意後才會繪製，而且允許清單會拒絕一些常見寫法：`#` 與帶參數的 style、名稱不是 `x y z n m p q s a e f g h w` 的 `\foreach` 變數、`\definecolor`、`\addlegendentry`、註解（`%`）、巨集之間用 `/` 做除法、`pic` 這個字。
+- TikZ 要同意後才會繪製，而且允許清單只放行已知的寫法，下列常見寫法會被拒絕：
+  - 英文單字 `table`、`file`、`image`、`graphics`、`external`、`pic`、`pics`：出現在任何地方都不行，節點文字裡也一樣。
+  - 清單以外的指令，例如 `\usepackage`（`tikz`、`pgfplots` 已預先載入）、`\tikzstyle`、`\newcommand`、`\def`、`\definecolor`、`\addlegendentry`。
+  - `tikzpicture`、`scope`、`axis`、`pgfonlayer` 以外的環境。
+  - 註解（`%`）、`#`（含帶參數的 style）、`^^`、`//`、巨集之間用 `/` 做除法。
+  - `[…]` 選項裡的大部分巨集（字型大小、`$…$` 數學式、座標算式裡的變數除外）。
+  - `\foreach` 變數名稱不是 `x y z n m p q s a e f g h w`，或清單值不是單純的數字或單字（不能放座標、`red!50`）。
 - TikZ 需要 TeX Live 或 MiKTeX 與 dvisvgm；CI 沒有用真正的 TeX 驗證過這條路徑。
 - 設定檔壞掉時會改用預設值；程式下次寫入前先把原內容備份成 `settings.json.bad`（只保留一份備份）。
 - 文件裡指向其他本機檔案的連結，只有常見的文件與媒體類型（文字、PDF、圖片、影音、Office、壓縮檔等）會直接開啟，其他只在資料夾中顯示。非本機磁碟（例如網路分享）上的檔案不開啟。

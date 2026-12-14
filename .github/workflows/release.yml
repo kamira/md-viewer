@@ -13,6 +13,15 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check the tag matches the app version
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:TAG -cne "v$version") {
+            throw "Tag $env:TAG does not match version $version in src-tauri/tauri.conf.json. Update the version, then tag v$version."
+          }
       - uses: actions/setup-node@v4
         with:
           node-version: 22
