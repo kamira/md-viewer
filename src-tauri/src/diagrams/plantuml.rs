@@ -299,10 +299,16 @@ mod tests {
     #[test]
     fn plantuml_blocks_includeurl() {
         let Some(env) = real_env() else { return };
-        let source = "!includeurl https://example.com/x.puml\nA -> B";
-        // Failing is the expected way to refuse.
-        if let Ok(svg) = render_plantuml(source, &env) {
-            assert!(!svg.contains("Example Domain"), "{svg}");
-        }
+        // A local listener stands in for the remote host, so that an attempt to
+        // fetch is seen whatever the answer would have been.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/x.puml", listener.local_addr().unwrap());
+        let result = render_plantuml(&format!("!includeurl {url}\nA -> B"), &env);
+        assert!(listener.accept().is_err(), "PlantUML connected to {url}");
+        assert!(
+            matches!(result, Err(DiagramError::Failed { .. })),
+            "{result:?}"
+        );
     }
 }

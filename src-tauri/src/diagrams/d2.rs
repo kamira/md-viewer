@@ -9,9 +9,10 @@ use super::runner::run_tool;
 use super::{DiagramEnv, DiagramError};
 use crate::settings::{Settings, Tool, locate, which_on_path};
 
-/// Read stdin, write stdout.
+/// Read stdin, write stdout. Bundling is off because d2 would download remote
+/// icons to inline them; [`render_job`](super::render_job) drops the links left.
 pub fn d2_args() -> Vec<OsString> {
-    vec!["-".into(), "-".into()]
+    vec!["--bundle=false".into(), "-".into(), "-".into()]
 }
 
 pub fn render_d2(source: &str, env: &DiagramEnv) -> Result<String, DiagramError> {
@@ -50,8 +51,42 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
-    fn d2_reads_stdin_and_writes_stdout() {
-        assert_eq!(d2_args(), ["-", "-"]);
+    fn d2_reads_stdin_and_writes_stdout_without_bundling() {
+        // Bundling, on by default, downloads every remote icon.
+        assert_eq!(d2_args(), ["--bundle=false", "-", "-"]);
+    }
+
+    /// Unbundled, d2 leaves a remote icon as a link, which must not survive.
+    #[cfg(windows)]
+    #[test]
+    fn remote_icon_links_are_stripped() {
+        let dir = tempfile::tempdir().unwrap();
+        let d2 = dir.path().join("d2.cmd");
+        std::fs::write(&d2, "@type \"%~dp0out.svg\"\r\n").unwrap();
+        std::fs::write(
+            dir.path().join("out.svg"),
+            r#"<?xml version="1.0"?><svg xmlns:xlink="http://www.w3.org/1999/xlink"><svg><image href="https://icons.example/a.svg" width="8"/><image xlink:href="https://icons.example/b.svg"/></svg></svg>"#,
+        )
+        .unwrap();
+        let env = DiagramEnv {
+            settings: Settings {
+                tools: ToolPaths {
+                    d2: Some(d2),
+                    ..ToolPaths::default()
+                },
+                ..Settings::default()
+            },
+            doc_dir: dir.path().to_path_buf(),
+            cache: Cache::new(None),
+        };
+        let job = DiagramJob {
+            id: "dg-0".into(),
+            kind: DiagramKind::D2,
+            source: "a: {icon: https://icons.example/a.svg}".into(),
+        };
+        let svg = render_job(&job, &env).unwrap();
+        assert!(svg.contains(r#"<image width="8"/>"#), "{svg}");
+        assert!(!svg.contains("https://"), "{svg}");
     }
 
     #[test]
