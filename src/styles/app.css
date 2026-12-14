@@ -131,3 +131,15 @@ body {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
+.toast button { margin-left: 8px; color: var(--accent); }
+
+.app > .print-wait {
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px 20px;
+  font-size: 14px;
+}
+.print-wait::backdrop { background: #0006; }
+.print-wait button { margin-right: 8px; border-color: var(--border); }

@@ -2,10 +2,11 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { open } from '@tauri-apps/plugin-dialog';
-import { openUrl } from '@tauri-apps/plugin-opener';
+import { open, save } from '@tauri-apps/plugin-dialog';
+import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import type { BackendResult } from './diagrams';
 import { installLinkHandler } from './nav';
+import { exportPdf, initPrinting, printDocument } from './print';
 import './styles/app.css';
 import './styles/content.css';
 import './styles/syntax.css';
@@ -15,13 +16,27 @@ import { Viewer } from './viewer';
 const appWindow = getCurrentWebviewWindow();
 const dark = window.matchMedia('(prefers-color-scheme: dark)');
 
-const viewer = new Viewer(createShell(document.querySelector<HTMLElement>('#app')!), {
+const shell = createShell(document.querySelector<HTMLElement>('#app')!);
+const viewer = new Viewer(shell, {
   invoke,
   openUrl: (url) => openUrl(url),
   pickFile: () => open({ multiple: false, filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }] }),
   setTitle: (title) => void appWindow.setTitle(title),
   prefersDark: () => dark.matches,
   now: () => new Date(),
+});
+
+initPrinting({
+  shell,
+  currentPath: () => viewer.path,
+  setPrinting: (on) => viewer.setPrinting(on),
+  saveDialog: (options) => save(options),
+  invoke,
+  reveal: (path) => revealItemInDir(path),
+});
+shell.printButton.addEventListener('click', () => void printDocument());
+shell.exportButton.addEventListener('click', () => {
+  if (viewer.path !== undefined) void exportPdf(viewer.path);
 });
 
 installLinkHandler(document, (href) => void viewer.followLink(href));

@@ -41,3 +41,6 @@
   cursor: pointer;
 }
 .diagram-source pre { white-space: pre-wrap; }
+
+/* A wide Pikchr drawing shrinks to the page; its own size is the backend's. */
+.diagram[data-lang="pikchr"] > svg { max-width: 100%; height: auto; }

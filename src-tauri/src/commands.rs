@@ -16,6 +16,7 @@ use crate::diagrams::{DiagramEnv, DiagramError, render_job};
 use crate::document::{read_markdown, word_count};
 use crate::files::{self, Action};
 use crate::images;
+use crate::pdf;
 use crate::render::{DiagramJob, DiagramKind, RenderCtx, TocEntry, render};
 use crate::settings::{self, Settings, Theme};
 use crate::watch::{self, WatchHandle};
@@ -103,6 +104,8 @@ struct WindowState {
     /// The files that links of the shown document were resolved to: all that
     /// `open_file` may touch.
     linked: HashSet<PathBuf>,
+    /// The PDF files written for this window, which `open_file` may open too.
+    exported: HashSet<PathBuf>,
 }
 
 type Windows = Arc<Mutex<HashMap<String, WindowState>>>;
@@ -205,11 +208,18 @@ impl AppState {
         target
     }
 
-    /// Whether a link of the document the window shows led to `path`.
+    /// Whether a link of the document the window shows led to `path`, or the
+    /// window exported it.
     pub fn linked(&self, label: &str, path: &Path) -> bool {
         lock(&self.windows)
             .get(label)
-            .is_some_and(|w| w.linked.contains(path))
+            .is_some_and(|w| w.linked.contains(path) || w.exported.contains(path))
+    }
+
+    pub fn note_exported(&self, label: &str, path: &Path) {
+        if let Some(window) = lock(&self.windows).get_mut(label) {
+            window.exported.insert(path.into());
+        }
     }
 
     pub fn image(&self, label: &str, uri_path: &str) -> Option<PathBuf> {
@@ -533,6 +543,31 @@ pub fn open_file(
     }
 }
 
+/// The page asks for the export, so the backend makes sure that only a PDF
+/// gets written.
+fn check_pdf_path(path: &Path) -> Result<(), String> {
+    let pdf = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if pdf && path.is_absolute() {
+        Ok(())
+    } else {
+        Err("只能匯出為 .pdf 檔".into())
+    }
+}
+
+/// Writes the window's page to `out_path`, the file the user chose.
+#[tauri::command]
+pub async fn export_pdf(window: WebviewWindow, out_path: String) -> Result<(), String> {
+    let path = PathBuf::from(out_path);
+    check_pdf_path(&path)?;
+    pdf::export(&window, &path).await?;
+    window
+        .state::<AppState>()
+        .note_exported(window.label(), &path);
+    Ok(())
+}
+
 fn link_target(from: &str, href: &str) -> LinkTarget {
     let decoded = percent_decode_str(href).decode_utf8_lossy();
     let (file, fragment) = match decoded.split_once('#') {
@@ -795,6 +830,28 @@ mod tests {
         assert!(state.linked("main", Path::new(&path)));
         open(&state, "main", b.to_str().unwrap(), vec![]);
         assert!(!state.linked("main", Path::new(&path)));
+    }
+
+    #[test]
+    fn an_exported_pdf_may_be_opened_even_after_leaving_the_document() {
+        let state = state();
+        open(&state, "main", "a.md", vec![]);
+        let out = Path::new("D:/d/a.pdf");
+        assert!(!state.linked("main", out));
+        state.note_exported("main", out);
+        open(&state, "main", "b.md", vec![]);
+        assert!(state.linked("main", out));
+        assert!(!state.linked("doc-1", out));
+    }
+
+    #[test]
+    fn only_a_pdf_is_written() {
+        for good in ["D:/d/a.pdf", "D:/d/A.PDF"] {
+            assert_eq!(check_pdf_path(Path::new(good)), Ok(()), "{good}");
+        }
+        for bad in ["D:/d/a.md", "D:/d/pdf", "D:/d/a.pdf.exe", "a.pdf", ""] {
+            assert!(check_pdf_path(Path::new(bad)).is_err(), "{bad}");
+        }
     }
 
     fn results(

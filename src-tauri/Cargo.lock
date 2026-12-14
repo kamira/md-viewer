@@ -1977,8 +1977,10 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tempfile",
+ "tokio",
  "webview2-com",
  "which",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

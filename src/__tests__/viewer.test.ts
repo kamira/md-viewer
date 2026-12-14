@@ -426,3 +426,41 @@ describe('input', () => {
     expect(called('update_ui_settings')).toEqual([{ tocVisible: false }]);
   });
 });
+
+describe('printing', () => {
+  const buttons = () => [shell.printButton.disabled, shell.exportButton.disabled];
+
+  it('offers printing once a document is shown', async () => {
+    expect(buttons()).toEqual([true, true]);
+    expect(viewer.path).toBeUndefined();
+    await show(A);
+    expect(buttons()).toEqual([false, false]);
+    expect(viewer.path).toBe(A);
+  });
+
+  it('is light while printing and draws the diagrams again', async () => {
+    settings.theme = 'dark';
+    await viewer.start();
+    await show(A, { html: box('mermaid'), frontendDiagrams: 1 });
+    await vi.waitFor(() => expect(mermaid.themes).toEqual(['dark']));
+
+    viewer.setPrinting(true);
+    expect(document.documentElement.dataset.theme).toBe('light');
+    // Waiting can begin at once: the old drawing no longer counts.
+    expect(shell.document.querySelector('.diagram')!.getAttribute('data-state')).toBe('pending');
+    await vi.waitFor(() => expect(mermaid.themes).toEqual(['dark', 'default']));
+
+    viewer.setPrinting(false);
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    await vi.waitFor(() => expect(mermaid.themes).toEqual(['dark', 'default', 'dark']));
+  });
+
+  it('draws nothing again when the page is light already', async () => {
+    await show(A, { html: box('mermaid'), frontendDiagrams: 1 });
+    await vi.waitFor(() => expect(mermaid.themes).toEqual(['default']));
+    viewer.setPrinting(true);
+    viewer.setPrinting(false);
+    await settle();
+    expect(mermaid.themes).toEqual(['default']);
+  });
+});

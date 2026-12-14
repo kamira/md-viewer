@@ -101,6 +101,7 @@ export class Viewer {
   /** Where to be while the page is still growing, and where that put us. */
   private settling?: { place: Place; at: number };
   private theme: ThemeSetting = 'system';
+  private printing = false;
 
   constructor(
     private shell: Shell,
@@ -132,6 +133,11 @@ export class Viewer {
     const path = await this.host.invoke<string | null>('initial_path');
     if (path) await this.open(path);
     else if (!this.doc && !this.request) this.showEmpty(settings.recent_files);
+  }
+
+  /** The file of the page on screen. */
+  get path(): string | undefined {
+    return this.doc?.path;
   }
 
   // Showing documents.
@@ -217,6 +223,7 @@ export class Viewer {
     }
     this.shownAt = this.history.position;
     this.doc = payload;
+    this.shell.printButton.disabled = this.shell.exportButton.disabled = false;
 
     const { document: page, empty } = this.shell;
     empty.hidden = true;
@@ -365,8 +372,7 @@ export class Viewer {
     else if (event.altKey && !event.ctrlKey && key === 'arrowleft') action = () => this.back();
     else if (event.altKey && !event.ctrlKey && key === 'arrowright') action = () => this.forward();
     else if (key === 'f5' || (ctrl && key === 'r')) action = () => this.reload();
-    // Printing and exporting come with their own module; the webview's own
-    // print would include the toolbar.
+    // Through the buttons: the webview's own print would not wait for diagrams.
     else if (ctrl && !event.shiftKey && key === 'p') action = () => this.shell.printButton.click();
     else if (ctrl && event.shiftKey && key === 'e') action = () => this.shell.exportButton.click();
     else return;
@@ -385,6 +391,8 @@ export class Viewer {
   // Theme and contents.
 
   private resolvedTheme(): Theme {
+    // Paper is white.
+    if (this.printing) return 'light';
     if (this.theme !== 'system') return this.theme;
     return this.host.prefersDark() ? 'dark' : 'light';
   }
@@ -406,6 +414,11 @@ export class Viewer {
   /** The system's colours changed. */
   systemThemeChanged(): void {
     this.changeTheme(() => {});
+  }
+
+  /** Shows the page light for printing, or in its own theme again. */
+  setPrinting(on: boolean): void {
+    this.changeTheme(() => (this.printing = on));
   }
 
   private changeTheme(change: () => void): void {

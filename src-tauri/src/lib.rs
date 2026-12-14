@@ -3,6 +3,7 @@ pub mod diagrams;
 pub mod document;
 pub mod files;
 pub mod images;
+pub mod pdf;
 pub mod render;
 pub mod sanitize;
 pub mod settings;
@@ -73,6 +74,7 @@ pub fn run() {
             commands::update_ui_settings,
             commands::open_settings_file,
             commands::initial_path,
+            commands::export_pdf,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

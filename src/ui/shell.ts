@@ -117,8 +117,18 @@ export function showEmpty(shell: Shell, recent: string[], open: (path: string) =
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
-export function showToast(shell: Shell, message: string): void {
+/** A short notice, with a button for each of `actions`. */
+export function showToast(shell: Shell, message: string, actions: [label: string, run: () => void][] = []): void {
   shell.toast.textContent = message;
+  shell.toast.append(
+    ...actions.map(([label, run]) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.addEventListener('click', run);
+      return button;
+    }),
+  );
   shell.toast.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (shell.toast.hidden = true), 5000);
