@@ -1,0 +1,369 @@
+//! Settings file and external tool discovery.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+const MAX_RECENT_FILES: usize = 10;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: Theme,
+    pub tools: ToolPaths,
+    pub plantuml_layout: String,
+    pub tikz_cjk_font: String,
+    pub diagram_timeout_secs: u64,
+    pub toc_width: u32,
+    pub toc_visible: bool,
+    /// Newest first, at most 10.
+    pub recent_files: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            theme: Theme::System,
+            tools: ToolPaths::default(),
+            plantuml_layout: "smetana".into(),
+            tikz_cjk_font: "Microsoft JhengHei".into(),
+            diagram_timeout_secs: 15,
+            toc_width: 220,
+            toc_visible: true,
+            recent_files: Vec::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct ToolPaths {
+    pub java: Option<PathBuf>,
+    pub plantuml_jar: Option<PathBuf>,
+    pub d2: Option<PathBuf>,
+    pub xelatex: Option<PathBuf>,
+    pub latex: Option<PathBuf>,
+    pub dvisvgm: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Java,
+    PlantUmlJar,
+    D2,
+    Xelatex,
+    Latex,
+    Dvisvgm,
+}
+
+/// `<config dir>/md-viewer/settings.json`.
+pub fn settings_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("md-viewer")
+        .join("settings.json")
+}
+
+/// Reads the settings file. A missing or unreadable file gives the defaults.
+pub fn load() -> Settings {
+    load_from(&settings_path())
+}
+
+fn load_from(path: &Path) -> Settings {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub fn save(s: &Settings) -> io::Result<()> {
+    save_to(s, &settings_path())
+}
+
+fn save_to(s: &Settings, path: &Path) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let json = serde_json::to_vec_pretty(s).map_err(io::Error::other)?;
+    std::fs::write(path, json)
+}
+
+/// Moves `path` to the front of the recent files list.
+pub fn push_recent(s: &mut Settings, path: &str) {
+    s.recent_files.retain(|p| p != path);
+    s.recent_files.insert(0, path.to_string());
+    s.recent_files.truncate(MAX_RECENT_FILES);
+}
+
+/// Finds an external tool: the configured file, then the environment
+/// (`JAVA_HOME`, `PLANTUML_JAR`), then `path_lookup` with the executable name.
+/// plantuml.jar is not an executable, so it is never looked up.
+pub fn locate(
+    tool: Tool,
+    s: &Settings,
+    env: &dyn Fn(&str) -> Option<String>,
+    path_lookup: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let tools = &s.tools;
+    let (configured, name) = match tool {
+        Tool::Java => (&tools.java, Some("java")),
+        Tool::PlantUmlJar => (&tools.plantuml_jar, None),
+        Tool::D2 => (&tools.d2, Some("d2")),
+        Tool::Xelatex => (&tools.xelatex, Some("xelatex")),
+        Tool::Latex => (&tools.latex, Some("latex")),
+        Tool::Dvisvgm => (&tools.dvisvgm, Some("dvisvgm")),
+    };
+    let executable = name.map(|n| format!("{n}{}", std::env::consts::EXE_SUFFIX));
+
+    if let Some(path) = configured.as_ref().filter(|p| p.is_file()) {
+        return Some(path.clone());
+    }
+
+    // An empty variable counts as unset, so it cannot become a relative path.
+    let var = |key: &str| env(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let from_env = match tool {
+        Tool::Java => var("JAVA_HOME")
+            .zip(executable.as_ref())
+            .map(|(home, exe)| home.join("bin").join(exe)),
+        Tool::PlantUmlJar => var("PLANTUML_JAR"),
+        _ => None,
+    };
+    if let Some(path) = from_env.filter(|p| p.is_file()) {
+        return Some(path);
+    }
+
+    path_lookup(&executable?)
+}
+
+/// The production `path_lookup` for [`locate`]: searches `PATH`.
+pub fn which_on_path(name: &str) -> Option<PathBuf> {
+    which::which(name).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn assert_defaults(s: &Settings) {
+        assert_eq!(s.theme, Theme::System);
+        assert_eq!(s.tools, ToolPaths::default());
+        assert_eq!(s.plantuml_layout, "smetana");
+        assert_eq!(s.tikz_cjk_font, "Microsoft JhengHei");
+        assert_eq!(s.diagram_timeout_secs, 15);
+        assert_eq!(s.toc_width, 220);
+        assert!(s.toc_visible);
+        assert!(s.recent_files.is_empty());
+    }
+
+    fn touch(path: &Path) -> PathBuf {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"").unwrap();
+        path.to_path_buf()
+    }
+
+    fn exe(name: &str) -> String {
+        format!("{name}{}", std::env::consts::EXE_SUFFIX)
+    }
+
+    #[test]
+    fn defaults_when_missing_or_corrupt() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert_defaults(&load_from(&path));
+
+        for bad in ["{not json", "", r#"{"diagram_timeout_secs":"soon"}"#] {
+            fs::write(&path, bad).unwrap();
+            assert_defaults(&load_from(&path));
+        }
+    }
+
+    #[test]
+    fn partial_json_fills_defaults() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
+        let mut s = load_from(&path);
+        assert_eq!(s.theme, Theme::Dark);
+        s.theme = Theme::System;
+        assert_defaults(&s);
+
+        fs::write(&path, r#"{"tools":{"d2":"x/d2"}}"#).unwrap();
+        let tools = load_from(&path).tools;
+        assert_eq!(tools.d2, Some(PathBuf::from("x/d2")));
+        assert_eq!(tools.java, None);
+    }
+
+    #[test]
+    fn save_creates_directory_and_round_trips() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("md-viewer").join("settings.json");
+        let mut s = Settings {
+            theme: Theme::Light,
+            diagram_timeout_secs: 30,
+            toc_visible: false,
+            recent_files: vec!["D:\\我的 文件\\a.md".into()],
+            ..Settings::default()
+        };
+        s.tools.plantuml_jar = Some(PathBuf::from("plantuml.jar"));
+
+        save_to(&s, &path).unwrap();
+
+        assert_eq!(load_from(&path), s);
+        let json = fs::read_to_string(&path).unwrap();
+        assert!(json.contains(r#""theme": "light""#), "{json}");
+    }
+
+    #[test]
+    fn settings_path_is_under_md_viewer() {
+        assert!(settings_path().ends_with("md-viewer/settings.json"));
+    }
+
+    #[test]
+    fn locate_prefers_setting_then_env_then_path() {
+        let dir = tempdir().unwrap();
+        let configured = touch(&dir.path().join("configured").join(exe("java")));
+        let java_home = dir.path().join("jdk");
+        let from_env = touch(&java_home.join("bin").join(exe("java")));
+        let from_path = dir.path().join("on-path").join(exe("java"));
+
+        let env =
+            |key: &str| (key == "JAVA_HOME").then(|| java_home.to_string_lossy().into_owned());
+        let no_env = |_: &str| None;
+        let lookup = |name: &str| (name == exe("java")).then(|| from_path.clone());
+        let no_lookup = |_: &str| None;
+
+        let mut s = Settings::default();
+        s.tools.java = Some(configured.clone());
+        assert_eq!(locate(Tool::Java, &s, &env, &lookup), Some(configured));
+
+        // A setting that points at a missing file or a directory is skipped.
+        for stale in [dir.path().join("gone"), dir.path().to_path_buf()] {
+            s.tools.java = Some(stale);
+            assert_eq!(
+                locate(Tool::Java, &s, &env, &lookup),
+                Some(from_env.clone())
+            );
+        }
+
+        assert_eq!(
+            locate(Tool::Java, &s, &no_env, &lookup),
+            Some(from_path.clone())
+        );
+        assert_eq!(locate(Tool::Java, &s, &no_env, &no_lookup), None);
+
+        // JAVA_HOME without a java executable falls through to the path lookup.
+        let broken = |_: &str| Some(dir.path().join("no-jdk").to_string_lossy().into_owned());
+        assert_eq!(
+            locate(Tool::Java, &s, &broken, &lookup),
+            Some(from_path.clone())
+        );
+    }
+
+    #[test]
+    fn locate_plantuml_jar_uses_setting_then_env_and_never_path() {
+        let dir = tempdir().unwrap();
+        let configured = touch(&dir.path().join("a").join("plantuml.jar"));
+        let from_env = touch(&dir.path().join("b").join("plantuml.jar"));
+        let env =
+            |key: &str| (key == "PLANTUML_JAR").then(|| from_env.to_string_lossy().into_owned());
+        let no_env = |_: &str| None;
+        let lookup = |_: &str| -> Option<PathBuf> { panic!("the jar is not searched on PATH") };
+
+        let mut s = Settings::default();
+        s.tools.plantuml_jar = Some(configured.clone());
+        assert_eq!(
+            locate(Tool::PlantUmlJar, &s, &env, &lookup),
+            Some(configured)
+        );
+
+        s.tools.plantuml_jar = Some(dir.path().join("gone.jar"));
+        assert_eq!(
+            locate(Tool::PlantUmlJar, &s, &env, &lookup),
+            Some(from_env.clone())
+        );
+        assert_eq!(locate(Tool::PlantUmlJar, &s, &no_env, &lookup), None);
+    }
+
+    #[test]
+    fn locate_ignores_empty_environment_variables() {
+        // An empty JAVA_HOME would otherwise resolve `bin/java` against the current directory.
+        let asked = RefCell::new(Vec::new());
+        let env = |key: &str| {
+            asked.borrow_mut().push(key.to_string());
+            Some(String::new())
+        };
+        let lookup = |name: &str| Some(PathBuf::from(name));
+        let s = Settings::default();
+
+        assert_eq!(
+            locate(Tool::Java, &s, &env, &lookup),
+            Some(PathBuf::from(exe("java")))
+        );
+        assert_eq!(locate(Tool::PlantUmlJar, &s, &env, &lookup), None);
+        assert_eq!(*asked.borrow(), ["JAVA_HOME", "PLANTUML_JAR"]);
+    }
+
+    #[test]
+    fn locate_maps_each_tool_to_its_setting_and_executable() {
+        let dir = tempdir().unwrap();
+        let no_env = |_: &str| None;
+        let lookup = |name: &str| Some(PathBuf::from(name));
+        let cases = [
+            (Tool::D2, "d2"),
+            (Tool::Xelatex, "xelatex"),
+            (Tool::Latex, "latex"),
+            (Tool::Dvisvgm, "dvisvgm"),
+        ];
+
+        for (tool, name) in cases {
+            let mut s = Settings::default();
+            assert_eq!(
+                locate(tool, &s, &no_env, &lookup),
+                Some(PathBuf::from(exe(name)))
+            );
+
+            let configured = touch(&dir.path().join(name));
+            let slot = match tool {
+                Tool::D2 => &mut s.tools.d2,
+                Tool::Xelatex => &mut s.tools.xelatex,
+                Tool::Latex => &mut s.tools.latex,
+                Tool::Dvisvgm => &mut s.tools.dvisvgm,
+                Tool::Java | Tool::PlantUmlJar => unreachable!(),
+            };
+            *slot = Some(configured.clone());
+            assert_eq!(locate(tool, &s, &no_env, &lookup), Some(configured));
+        }
+    }
+
+    #[test]
+    fn push_recent_dedupes_and_caps_at_10() {
+        let mut s = Settings {
+            recent_files: Vec::new(),
+            ..Settings::default()
+        };
+        for i in 0..12 {
+            push_recent(&mut s, &format!("{i}.md"));
+        }
+        assert_eq!(s.recent_files.len(), 10);
+        assert_eq!(s.recent_files.first().unwrap(), "11.md");
+        assert_eq!(s.recent_files.last().unwrap(), "2.md");
+
+        push_recent(&mut s, "5.md");
+        assert_eq!(s.recent_files.len(), 10);
+        assert_eq!(s.recent_files[..2], ["5.md", "11.md"]);
+        assert_eq!(s.recent_files.iter().filter(|p| *p == "5.md").count(), 1);
+    }
+}
