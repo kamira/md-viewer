@@ -1,3 +1,4 @@
+pub mod diagrams;
 pub mod render;
 pub mod sanitize;
 pub mod settings;

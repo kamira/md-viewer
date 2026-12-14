@@ -9,7 +9,39 @@ use quick_xml::{Reader, Writer, XmlVersion, escape::partial_escape};
 
 pub fn sanitize_html(html: &str) -> String {
     static CLEANER: LazyLock<Builder<'static>> = LazyLock::new(cleaner);
-    CLEANER.clean(html).to_string()
+    drop_other_inputs(&CLEANER.clean(html).to_string())
+}
+
+/// Removes every `<input>` but checkboxes. ammonia cannot drop an element for
+/// its attribute value, and an input that merely loses its type is a text field.
+/// `html` is ammonia's output, where `<` outside a tag is always escaped and
+/// attribute values are always in double quotes.
+fn drop_other_inputs(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let (tag, after) = rest.split_at(tag_len(rest));
+        if !tag.starts_with("<input") || tag.to_ascii_lowercase().contains(r#" type="checkbox""#) {
+            out.push_str(tag);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn tag_len(tag: &str) -> usize {
+    let mut quoted = false;
+    for (i, byte) in tag.bytes().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'>' if !quoted => return i + 1,
+            _ => {}
+        }
+    }
+    tag.len()
 }
 
 fn cleaner() -> Builder<'static> {
@@ -47,21 +79,74 @@ fn data_url_is_allowed(element: &str, attribute: &str, value: &str) -> bool {
     }
 }
 
-/// Elements dropped together with their content. The HTML-only ones are here
-/// because an HTML parser reading inline SVG would act on them.
-const SVG_BLOCKED_ELEMENTS: [&str; 9] = [
-    "script",
-    "foreignobject",
-    "iframe",
-    "object",
-    "embed",
-    "form",
-    "meta",
-    "link",
-    "base",
+/// The only elements kept; any other goes together with its content. An HTML
+/// parser reading inline SVG acts on HTML names such as `p`, `img` or `iframe`.
+const SVG_ELEMENTS: [&str; 61] = [
+    "a",
+    "animate",
+    "animatemotion",
+    "animatetransform",
+    "circle",
+    "clippath",
+    "defs",
+    "desc",
+    "ellipse",
+    "feblend",
+    "fecolormatrix",
+    "fecomponenttransfer",
+    "fecomposite",
+    "feconvolvematrix",
+    "fediffuselighting",
+    "fedisplacementmap",
+    "fedistantlight",
+    "fedropshadow",
+    "feflood",
+    "fefunca",
+    "fefuncb",
+    "fefuncg",
+    "fefuncr",
+    "fegaussianblur",
+    "feimage",
+    "femerge",
+    "femergenode",
+    "femorphology",
+    "feoffset",
+    "fepointlight",
+    "fespecularlighting",
+    "fespotlight",
+    "fetile",
+    "feturbulence",
+    "filter",
+    "g",
+    "image",
+    "line",
+    "lineargradient",
+    "marker",
+    "mask",
+    "metadata",
+    "mpath",
+    "path",
+    "pattern",
+    "polygon",
+    "polyline",
+    "radialgradient",
+    "rect",
+    "set",
+    "stop",
+    "style",
+    "svg",
+    "switch",
+    "symbol",
+    "text",
+    "textpath",
+    "title",
+    "tspan",
+    "use",
+    "view",
 ];
 
-/// Returns an empty string if `svg` is not well-formed XML.
+/// Returns an empty string if `svg` is not well-formed XML or its root is not
+/// one `<svg>` element.
 ///
 /// Comments, processing instructions and the doctype are dropped, and CDATA
 /// becomes escaped text, so that an HTML parser reads the result as XML does.
@@ -75,20 +160,33 @@ fn rewrite_svg(svg: &str) -> Option<String> {
     let mut open = 0usize;
     // Depth inside a blocked element; nothing is written while it is not zero.
     let mut skipped = 0usize;
+    let mut has_root = false;
+    // The text of the `<style>` being read, filtered once it is complete: the
+    // parser joins pieces that are apart in the source.
+    let mut css: Option<String> = None;
 
     loop {
         let event = match reader.read_event().ok()? {
             Event::Eof => break,
             Event::Start(start) => {
+                if open == 0 && !accept_root(&start, &mut has_root) {
+                    return None;
+                }
                 open += 1;
-                if skipped > 0 || is_blocked(&start)? {
+                if skipped > 0 || css.is_some() || is_blocked(&start)? {
                     skipped += 1;
                     continue;
+                }
+                if local_name(start.name().0) == "style" {
+                    css = Some(String::new());
                 }
                 Event::Start(clean_attributes(&start)?)
             }
             Event::Empty(start) => {
-                if skipped > 0 || is_blocked(&start)? {
+                if open == 0 && !accept_root(&start, &mut has_root) {
+                    return None;
+                }
+                if skipped > 0 || css.is_some() || is_blocked(&start)? {
                     continue;
                 }
                 Event::Empty(clean_attributes(&start)?)
@@ -99,21 +197,51 @@ fn rewrite_svg(svg: &str) -> Option<String> {
                     skipped -= 1;
                     continue;
                 }
+                // Children of a `<style>` are skipped, so this closes it.
+                if let Some(css) = css.take() {
+                    let css = BytesText::from_escaped(partial_escape(clean_css(&css)));
+                    writer.write_event(Event::Text(css)).ok()?;
+                }
                 Event::End(end)
             }
             _ if skipped > 0 => continue,
             Event::Text(text) => {
                 let text = text.xml_content(XmlVersion::Implicit1_0);
+                if open == 0 && !text.trim().is_empty() {
+                    return None;
+                }
+                if let Some(css) = &mut css {
+                    css.push_str(&text);
+                    continue;
+                }
                 Event::Text(BytesText::from_escaped(partial_escape(text)))
             }
             Event::CData(data) => {
+                if open == 0 {
+                    return None;
+                }
                 let data = data.xml_content(XmlVersion::Implicit1_0);
+                if let Some(css) = &mut css {
+                    css.push_str(&data);
+                    continue;
+                }
                 Event::Text(BytesText::from_escaped(partial_escape(data)))
             }
             Event::GeneralRef(reference) => {
-                let predefined = matches!(&*reference, "amp" | "lt" | "gt" | "quot" | "apos");
-                if !predefined && reference.resolve_char_ref().ok()?.is_none() {
+                if open == 0 {
                     return None;
+                }
+                let character = match &*reference {
+                    "amp" => '&',
+                    "lt" => '<',
+                    "gt" => '>',
+                    "quot" => '"',
+                    "apos" => '\'',
+                    _ => reference.resolve_char_ref().ok()??,
+                };
+                if let Some(css) = &mut css {
+                    css.push(character);
+                    continue;
                 }
                 Event::GeneralRef(reference)
             }
@@ -122,10 +250,15 @@ fn rewrite_svg(svg: &str) -> Option<String> {
         writer.write_event(event).ok()?;
     }
 
-    if open != 0 {
+    if open != 0 || !has_root {
         return None;
     }
     String::from_utf8(writer.into_inner()).ok()
+}
+
+/// False for a second root element, or one that is not `<svg>`.
+fn accept_root(start: &BytesStart, has_root: &mut bool) -> bool {
+    !std::mem::replace(has_root, true) && local_name(start.name().0) == "svg"
 }
 
 /// The part after any namespace prefix, lowercased.
@@ -145,7 +278,7 @@ fn is_plain_name(name: &str) -> bool {
 fn is_blocked(start: &BytesStart) -> Option<bool> {
     let name = start.name().0;
     let local = local_name(name);
-    if !is_plain_name(name) || SVG_BLOCKED_ELEMENTS.contains(&local.as_str()) {
+    if !is_plain_name(name) || !SVG_ELEMENTS.contains(&local.as_str()) {
         return Some(true);
     }
     // An animation can write a link or a handler after sanitizing.
@@ -179,6 +312,191 @@ fn clean_attributes(start: &BytesStart) -> Option<BytesStart<'static>> {
         }
     }
     Some(clean)
+}
+
+/// Removes `@import` rules and every `url()` that leads outside the document.
+/// Names are compared with their escapes decoded, as a CSS parser reads them.
+fn clean_css(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(first) = rest.chars().next() {
+        let len = match first {
+            '"' | '\'' => css_string(rest).1,
+            '/' if rest.starts_with("/*") => comment_len(rest),
+            // Its dashes would otherwise be read as part of the next name.
+            '<' if rest.starts_with("<!--") => 4,
+            '@' => {
+                let (name, len) = css_name(&rest[1..]);
+                if name.eq_ignore_ascii_case("import") {
+                    rest = &rest[1 + len..];
+                    rest = &rest[at_rule_len(rest)..];
+                    // A space, so the text on both sides cannot join.
+                    out.push(' ');
+                    continue;
+                }
+                1 + len
+            }
+            _ => match css_name(rest) {
+                (_, 0) => first.len_utf8(),
+                (name, len) if name.eq_ignore_ascii_case("url") && rest[len..].starts_with('(') => {
+                    let (target, arguments) = url_arguments(&rest[len + 1..]);
+                    let target = target.trim().to_ascii_lowercase();
+                    let end = len + 1 + arguments;
+                    if !(target.starts_with('#') || target.starts_with("data:")) {
+                        rest = &rest[end..];
+                        out.push(' ');
+                        continue;
+                    }
+                    end
+                }
+                (_, len) => len,
+            },
+        };
+        out.push_str(&rest[..len]);
+        rest = &rest[len..];
+    }
+    out
+}
+
+/// The character a backslash stands for, `None` for a line continuation, and
+/// the length of the escape without its backslash.
+fn css_escape(after: &str) -> (Option<char>, usize) {
+    let digits = after
+        .bytes()
+        .take(6)
+        .take_while(u8::is_ascii_hexdigit)
+        .count();
+    if digits > 0 {
+        let code = u32::from_str_radix(&after[..digits], 16).unwrap_or_default();
+        let character = char::from_u32(code).filter(|&c| c != '\0');
+        // One white space ends the digits and belongs to the escape.
+        let space = match &after.as_bytes()[digits..] {
+            [b'\r', b'\n', ..] => 2,
+            [b' ' | b'\t' | b'\r' | b'\n' | 0x0c, ..] => 1,
+            _ => 0,
+        };
+        return (Some(character.unwrap_or('\u{fffd}')), digits + space);
+    }
+    match after.chars().next() {
+        None => (None, 0),
+        Some('\r') if after.starts_with("\r\n") => (None, 2),
+        Some('\n' | '\r' | '\x0c') => (None, 1),
+        Some(c) => (Some(c), c.len_utf8()),
+    }
+}
+
+/// The identifier at the start of `css`, decoded, and its length.
+fn css_name(css: &str) -> (String, usize) {
+    let mut name = String::new();
+    let mut len = 0;
+    while let Some(c) = css[len..].chars().next() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii() {
+            name.push(c);
+            len += c.len_utf8();
+        } else if c == '\\'
+            && let (Some(escaped), used) = css_escape(&css[len + 1..])
+        {
+            name.push(escaped);
+            len += 1 + used;
+        } else {
+            break;
+        }
+    }
+    (name, len)
+}
+
+/// The quoted string at the start of `css`, decoded, and its length. An
+/// unterminated string ends before the line break.
+fn css_string(css: &str) -> (String, usize) {
+    let quote = &css[..1];
+    let mut text = String::new();
+    let mut len = 1;
+    while let Some(c) = css[len..].chars().next() {
+        if css[len..].starts_with(quote) {
+            return (text, len + 1);
+        }
+        match c {
+            '\n' | '\r' | '\x0c' => break,
+            '\\' => {
+                let (escaped, used) = css_escape(&css[len + 1..]);
+                text.extend(escaped);
+                len += 1 + used;
+            }
+            _ => {
+                text.push(c);
+                len += c.len_utf8();
+            }
+        }
+    }
+    (text, len)
+}
+
+fn comment_len(css: &str) -> usize {
+    css[2..].find("*/").map_or(css.len(), |end| end + 4)
+}
+
+/// The target of a `url(` and the length up to and including its `)`.
+fn url_arguments(css: &str) -> (String, usize) {
+    let start = css.len() - css.trim_ascii_start().len();
+    let mut len = start;
+    if css[len..].starts_with(['"', '\'']) {
+        let (target, used) = css_string(&css[len..]);
+        len += used;
+        // Whatever follows the string, up to the closing parenthesis.
+        while let Some(c) = css[len..].chars().next() {
+            len += match c {
+                ')' => return (target, len + 1),
+                '"' | '\'' => css_string(&css[len..]).1,
+                '/' if css[len..].starts_with("/*") => comment_len(&css[len..]),
+                '\\' => 1 + css_escape(&css[len + 1..]).1,
+                _ => c.len_utf8(),
+            };
+        }
+        return (target, len);
+    }
+    let mut target = String::new();
+    while let Some(c) = css[len..].chars().next() {
+        match c {
+            ')' => return (target, len + 1),
+            '\\' => {
+                let (escaped, used) = css_escape(&css[len + 1..]);
+                target.extend(escaped);
+                len += 1 + used;
+            }
+            _ => {
+                target.push(c);
+                len += c.len_utf8();
+            }
+        }
+    }
+    (target, len)
+}
+
+/// The length of the rest of an at-rule: up to its `;` or the end of its block.
+fn at_rule_len(css: &str) -> usize {
+    let mut depth = 0usize;
+    let mut len = 0;
+    while let Some(c) = css[len..].chars().next() {
+        len += match c {
+            '"' | '\'' => css_string(&css[len..]).1,
+            '/' if css[len..].starts_with("/*") => comment_len(&css[len..]),
+            '\\' => 1 + css_escape(&css[len + 1..]).1,
+            ';' if depth == 0 => return len + 1,
+            // It closes the block around the rule.
+            '}' if depth == 0 => return len,
+            '}' if depth == 1 => return len + 1,
+            '(' | '[' | '{' => {
+                depth += 1;
+                1
+            }
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                1
+            }
+            _ => c.len_utf8(),
+        };
+    }
+    len
 }
 
 #[cfg(test)]
@@ -420,6 +738,125 @@ mod tests {
             r#"<svg a="&nbsp;"/>"#,
         ] {
             assert_eq!(sanitize_svg(bad), "", "{bad}");
+        }
+    }
+
+    #[test]
+    fn drops_inputs_that_are_not_checkboxes() {
+        let s = sanitize_html(
+            r#"a<input>b<input type="text" class="a>b" id="<input type=checkbox>">c<input type="password" disabled>d<input type="image">e<input title=' type="checkbox"' type="radio">f"#,
+        );
+        assert_eq!(s, "abcdef");
+    }
+
+    #[test]
+    fn keeps_checkboxes_among_other_inputs() {
+        let s = sanitize_html(
+            r#"<input type="text"><p><input type="CheckBox" class="c"> &lt;input&gt; 中文</p>"#,
+        );
+        assert_eq!(
+            s,
+            r#"<p><input type="CheckBox" class="c"> &lt;input&gt; 中文</p>"#
+        );
+    }
+
+    #[test]
+    fn svg_whose_root_is_not_svg_yields_nothing() {
+        for bad in [
+            "",
+            "\n",
+            "<!-- empty -->",
+            "plain text",
+            "<p>x</p>",
+            "<html><svg/></html>",
+            "<script/>",
+            "<svg/><svg/>",
+            "<svg></svg><p>x</p>",
+            "x<svg/>",
+            "<svg/>x",
+            "&amp;<svg/>",
+            "<![CDATA[x]]><svg/>",
+        ] {
+            assert_eq!(sanitize_svg(bad), "", "{bad:?}");
+        }
+        assert_eq!(sanitize_svg("\n<svg/>\n"), "\n<svg/>\n");
+    }
+
+    #[test]
+    fn svg_drops_html_elements() {
+        let s = sanitize_svg(
+            r#"<svg><p>a</p><img src="x"/><g><div><rect id="in-div"/></div><IMG/><b>b</b></g><iframe/><font color="red">c</font><html:body>d</html:body><text>kept</text></svg>"#,
+        );
+        assert_eq!(s, "<svg><g></g><text>kept</text></svg>");
+    }
+
+    #[test]
+    fn svg_keeps_the_elements_drawing_tools_emit() {
+        let svg = r##"<svg><title>t</title><desc>d</desc><defs><marker id="m"><path/></marker><linearGradient><stop/></linearGradient><radialGradient/><clipPath><rect/></clipPath><mask/><pattern/><filter><feGaussianBlur/><feMerge><feMergeNode/></feMerge></filter><symbol id="s"/><font><glyph/></font></defs><metadata/><g><a href="#s"><circle/><ellipse/><line/><polygon/><polyline/></a><switch><image/></switch><use href="#s"/><text><tspan>a</tspan><textPath href="#m">b</textPath></text><svg/></g></svg>"##;
+        let expected = svg.replace("<font><glyph/></font>", "");
+        assert_eq!(sanitize_svg(svg), expected);
+    }
+
+    fn styled(css: &str) -> String {
+        sanitize_svg(&format!("<svg><style><![CDATA[{css}]]></style></svg>"))
+    }
+
+    #[test]
+    fn svg_style_loses_imports() {
+        for css in [
+            r#"@import "https://e.com/a.css";"#,
+            r#"@IMPORT url(https://e.com/a.css) screen;"#,
+            r#"@\69mport "https://e.com/a.css";"#,
+            r#"@imp\ort'https://e.com/;}';"#,
+            r##"@import url("#a");"##,
+            r#"@import "e.com""#,
+        ] {
+            let s = styled(&format!("{css}.a{{fill:red}}"));
+            assert_without(&s, &["import", "e.com", "mport"]);
+        }
+        let s = styled(r#"@import "a;b{}.css";.a{fill:red}"#);
+        assert_eq!(s, "<svg><style> .a{fill:red}</style></svg>");
+    }
+
+    #[test]
+    fn svg_style_loses_external_urls() {
+        for css in [
+            "a{fill:url(https://e.com/x)}",
+            "a{fill:URL( 'https://e.com/x' )}",
+            r#"a{fill:url("//e.com/x?)")}"#,
+            r"a{fill:u\72l(https://e.com/x)}",
+            r"a{fill:\75\72\6c(https://e.com/x)}",
+            r"a{fill:url(\68ttps://e.com/x)}",
+            "a{fill:url(e.com.png)}",
+            "a{fill:url(https://e.com/x",
+            "@font-face{src:url(https://e.com/f) format('woff')}",
+        ] {
+            let s = styled(css);
+            assert_without(&s, &["e.com", "url(", "u\\72l", "\\75"]);
+            assert!(s.contains("<style>"), "{s}");
+        }
+    }
+
+    #[test]
+    fn svg_style_keeps_local_urls_and_ordinary_css() {
+        let css = r##"/* @import url(x) */.a::after{content:"@import url(x) \" é"}#m{marker-end:url(#m);fill:url( "#g" )}@font-face{font-family:f;src:url(data:font/woff2;base64,AA==)}@media print{.b{fill:red}}.中{x:1}"##;
+        assert_eq!(styled(css), format!("<svg><style>{css}</style></svg>"));
+    }
+
+    // An XML parser joins these pieces, so the filter must see them joined.
+    #[test]
+    fn svg_style_is_filtered_as_the_parser_reads_it() {
+        for svg in [
+            "<svg><style>@imp<!---->ort 'e.com';</style></svg>",
+            "<svg><style>a{fill:u&#114;l(e.com)}</style></svg>",
+            "<svg><style>a{fill:ur<![CDATA[l(e.com)}]]></style></svg>",
+            "<svg><style>a{fill:ur<g/>l(e.com)}</style></svg>",
+            "<svg><style>a{fill:ur<g>zz</g>l(e.com)}</style></svg>",
+            "<svg><svg:STYLE>a{fill:url(e.com)}</svg:STYLE></svg>",
+        ] {
+            let s = sanitize_svg(svg);
+            assert_without(&s, &["e.com", "zz", "<g"]);
+            assert!(s.to_lowercase().contains("style>"), "{s}");
         }
     }
 }
