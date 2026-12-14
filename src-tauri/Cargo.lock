@@ -1964,6 +1964,7 @@ dependencies = [
  "notify",
  "percent-encoding",
  "pikchr",
+ "quick-xml",
  "serde",
  "serde_json",
  "sha2",

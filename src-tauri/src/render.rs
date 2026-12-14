@@ -1,5 +1,5 @@
-//! Markdown to HTML. The HTML is not sanitized here: raw HTML in the document
-//! passes through, so callers must sanitize before showing it.
+//! Markdown to sanitized HTML. Raw HTML in the document passes through comrak,
+//! so `render` sanitizes its whole output.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -11,6 +11,8 @@ use serde::Serialize;
 use syntect::html::{ClassStyle, ClassedHTMLGenerator};
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
+
+use crate::sanitize::sanitize_html;
 
 /// Fence languages the frontend draws. `math` is left to comrak.
 const FRONTEND_LANGS: [&str; 6] = [
@@ -112,7 +114,7 @@ pub fn render(markdown: &str, ctx: &RenderCtx) -> Rendered {
     let _ = format_html(root, &options, &mut html);
 
     Rendered {
-        html,
+        html: sanitize_html(&html),
         toc,
         jobs,
         images,
