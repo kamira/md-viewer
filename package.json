@@ -13,7 +13,16 @@
   "dependencies": {
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.9.0",
-    "@tauri-apps/plugin-opener": "^2"
+    "@tauri-apps/plugin-opener": "^2",
+    "@viz-js/viz": "^3.32.0",
+    "json5": "^2.2.3",
+    "katex": "^0.19.1",
+    "mermaid": "^12.4.1",
+    "vega": "^6.4.2",
+    "vega-embed": "^7.5.0",
+    "vega-interpreter": "^2.3.2",
+    "vega-lite": "^6.5.0",
+    "wavedrom": "^3.11.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

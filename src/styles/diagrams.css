@@ -1,0 +1,43 @@
+/* The states of a diagram box (design 7b). */
+.diagram { margin: 1em 0; overflow: auto; }
+.diagram[data-state="done"] { border: 1px solid #8884; border-radius: 6px; padding: 8px; }
+
+.diagram-pending, .diagram-skipped {
+  border: 1px dashed #888;
+  border-radius: 6px;
+  padding: 12px;
+}
+.diagram-pending::before {
+  content: "";
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  margin-right: 0.5em;
+  vertical-align: -0.1em;
+  border: 2px solid #8886;
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: diagram-spin 1s linear infinite;
+}
+@keyframes diagram-spin { to { transform: rotate(360deg); } }
+
+.diagram-box {
+  background: #fff8c5;
+  color: #3b2f00;
+  border: 1px solid #d4a72c;
+  border-radius: 6px;
+  padding: 12px;
+}
+[data-theme="dark"] .diagram-box { background: #3a2f0b; color: #f5e3a3; border-color: #9e7b16; }
+
+.diagram-box button { margin-right: 8px; }
+.diagram-box .diagram-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.diagram-source pre { white-space: pre-wrap; }
