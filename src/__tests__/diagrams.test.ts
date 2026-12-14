@@ -7,6 +7,7 @@ import {
   hooks,
   loaders,
   pendingCount,
+  redrawFrontendDiagrams,
   renderFrontendDiagrams,
   renderMath,
   type BackendResult,
@@ -474,5 +475,46 @@ describe('renderers', () => {
     expect(shadow.querySelector('style')!.textContent).toContain('text{');
     expect(shadow.textContent).toContain('a\u00a0b');
     expect(shadow.textContent).toContain('e');
+  });
+});
+
+describe('redrawFrontendDiagrams', () => {
+  it('draws the finished and failed frontend boxes again from their source', async () => {
+    const root = page(box('mermaid', 'a --> b'), box('dot', 'digraph {}'), box('d2', 'x', 'dg-0'));
+    await renderFrontendDiagrams(root, 'light', fakes(draw).fake);
+    applyBackendResult(root, 1, ready('dg-0', '<svg id="d2"/>'));
+    const seenSources: string[] = [];
+    await redrawFrontendDiagrams(
+      root,
+      'dark',
+      fakes(async (src, el, theme) => {
+        seenSources.push(`${theme}:${src}`);
+        el.innerHTML = '<svg id="again"/>';
+      }).fake,
+    );
+    expect(seenSources.sort()).toEqual(['dark:a --> b', 'dark:digraph {}']);
+    expect(diagrams(root).map((d) => d.dataset.state)).toEqual(['done', 'done', 'done']);
+    expect(root.querySelectorAll('#again').length).toBe(2);
+    expect(root.querySelector('#d2')).not.toBeNull();
+  });
+
+  it('lets the newest theme win over a drawing still in flight', async () => {
+    const root = page(box('mermaid', 'x'));
+    let finishOld!: () => void;
+    const old = renderFrontendDiagrams(
+      root,
+      'light',
+      fakes(async (_src, el) => {
+        await new Promise<void>((r) => (finishOld = r));
+        el.innerHTML = '<svg id="light"/>';
+      }).fake,
+    );
+    await Promise.resolve();
+    await redrawFrontendDiagrams(root, 'dark', fakes(async (_src, el) => void (el.innerHTML = '<svg id="dark"/>')).fake);
+    finishOld();
+    await old;
+    expect(root.querySelector('#dark')).not.toBeNull();
+    expect(root.querySelector('#light')).toBeNull();
+    expect(first(root).dataset.state).toBe('done');
   });
 });

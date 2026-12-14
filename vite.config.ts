@@ -11,7 +11,13 @@ export default defineConfig(() => ({
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
   // The CSP has no `data:` for fonts, so none may be inlined into the CSS.
-  build: { assetsInlineLimit: 0 },
+  build: {
+    assetsInlineLimit: 0,
+    // The diagram libraries are loaded on first use, from inside the
+    // application. viz.js (1.4 MB) and elk (1.5 MB) are each a single module,
+    // so no chunking can bring them under the default 500 kB.
+    chunkSizeWarningLimit: 1600,
+  },
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 1420,

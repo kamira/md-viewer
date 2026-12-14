@@ -161,7 +161,12 @@ function askConsent(root: HTMLElement, el: HTMLElement): void {
 
 // Frontend diagrams.
 
+/** The newest drawing of each box; an older one that finishes late is dropped. */
+const drawn = new WeakMap<HTMLElement, number>();
+
 async function draw(el: HTMLElement, theme: Theme, load: () => Promise<Renderer>): Promise<void> {
+  const turn = (drawn.get(el) ?? 0) + 1;
+  drawn.set(el, turn);
   const source = sourceOf(el)?.textContent ?? '';
   const output = node('div', 'diagram-output');
   // The label stays until the drawing is complete.
@@ -169,11 +174,18 @@ async function draw(el: HTMLElement, theme: Theme, load: () => Promise<Renderer>
   try {
     const render = await load();
     await render(source, output, theme);
+    if (drawn.get(el) !== turn) return;
     el.replaceChildren(output);
     el.dataset.state = 'done';
   } catch (error) {
+    if (drawn.get(el) !== turn) return;
     showError(el, { type: 'failed', message: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/** Whether `el` is drawn here, by one of `l`, and not by the backend. */
+function isFrontend(el: HTMLElement, l: typeof loaders): boolean {
+  return el.dataset.id === undefined && Object.prototype.hasOwnProperty.call(l, el.dataset.lang ?? '');
 }
 
 /**
@@ -184,8 +196,20 @@ export async function renderFrontendDiagrams(root: HTMLElement, theme: Theme, l:
   const drawings: Promise<void>[] = [];
   for (const el of root.querySelectorAll<HTMLElement>('.diagram[data-state="pending"]')) {
     setPending(el);
-    const lang = el.dataset.lang ?? '';
-    if (el.dataset.id === undefined && Object.prototype.hasOwnProperty.call(l, lang)) drawings.push(draw(el, theme, l[lang]));
+    if (isFrontend(el, l)) drawings.push(draw(el, theme, l[el.dataset.lang ?? '']));
+  }
+  await Promise.all(drawings);
+}
+
+/** Draws the frontend diagrams again, from their kept source, in `theme`. */
+export async function redrawFrontendDiagrams(root: HTMLElement, theme: Theme, l: typeof loaders = loaders): Promise<void> {
+  const drawings: Promise<void>[] = [];
+  for (const el of root.querySelectorAll<HTMLElement>('.diagram[data-state]')) {
+    if (!isFrontend(el, l)) continue;
+    // Keeps the page from jumping while the box only holds its label.
+    el.style.minHeight = `${el.offsetHeight}px`;
+    setPending(el);
+    drawings.push(draw(el, theme, l[el.dataset.lang ?? '']).then(() => void (el.style.minHeight = '')));
   }
   await Promise.all(drawings);
 }

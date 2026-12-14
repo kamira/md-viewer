@@ -1,0 +1,125 @@
+// The window around the document (design 7b): toolbar, contents, status bar,
+// the empty screen and short notices.
+
+export interface Shell {
+  root: HTMLElement;
+  back: HTMLButtonElement;
+  forward: HTMLButtonElement;
+  tocButton: HTMLButtonElement;
+  openButton: HTMLButtonElement;
+  themeButton: HTMLButtonElement;
+  printButton: HTMLButtonElement;
+  exportButton: HTMLButtonElement;
+  tocPane: HTMLElement;
+  tocList: HTMLElement;
+  divider: HTMLElement;
+  /** The part that scrolls. */
+  content: HTMLElement;
+  /** Holds the rendered page, and nothing of the application's. */
+  document: HTMLElement;
+  empty: HTMLElement;
+  statusRefresh: HTMLElement;
+  statusDiagrams: HTMLElement;
+  statusWords: HTMLElement;
+  toast: HTMLElement;
+}
+
+const TOC_MIN = 120;
+const TOC_MAX = 600;
+
+const MARKUP = `
+<header class="toolbar">
+  <button type="button" data-el="back" title="上一頁 (Alt+←)" aria-label="上一頁" disabled>←</button>
+  <button type="button" data-el="forward" title="下一頁 (Alt+→)" aria-label="下一頁" disabled>→</button>
+  <button type="button" data-el="tocButton">目錄</button>
+  <button type="button" data-el="openButton" title="開啟 (Ctrl+O)">開啟</button>
+  <span class="spacer"></span>
+  <button type="button" data-el="themeButton"></button>
+  <button type="button" data-el="printButton" title="列印 (Ctrl+P)" disabled>列印</button>
+  <button type="button" data-el="exportButton" title="匯出 PDF (Ctrl+Shift+E)" disabled>匯出 PDF</button>
+</header>
+<div class="panes">
+  <aside class="toc" data-el="tocPane">
+    <div class="toc-title">目錄</div>
+    <nav data-el="tocList"></nav>
+  </aside>
+  <div class="divider" data-el="divider"></div>
+  <main class="content" data-el="content">
+    <article class="markdown-body" data-el="document"></article>
+    <div class="empty" data-el="empty" hidden></div>
+  </main>
+</div>
+<footer class="status">
+  <span data-el="statusRefresh"></span>
+  <span class="spacer"></span>
+  <span data-el="statusDiagrams"></span>
+  <span data-el="statusWords"></span>
+</footer>
+<div class="toast" data-el="toast" role="status" hidden></div>
+`;
+
+export function createShell(root: HTMLElement): Shell {
+  root.classList.add('app');
+  root.innerHTML = MARKUP;
+  // Looked up once, while the page holds nothing a document could fake.
+  const parts = Object.fromEntries(
+    [...root.querySelectorAll<HTMLElement>('[data-el]')].map((el) => [el.dataset.el, el]),
+  );
+  return { root, ...parts } as unknown as Shell;
+}
+
+export function setTocWidth(shell: Shell, width: number): number {
+  const clamped = Math.round(Math.min(TOC_MAX, Math.max(TOC_MIN, width)));
+  shell.root.style.setProperty('--toc-width', `${clamped}px`);
+  return clamped;
+}
+
+/** Lets the contents be dragged wider; `done` gets the width it was left at. */
+export function resizableToc(shell: Shell, done: (width: number) => void): void {
+  const { divider, tocPane } = shell;
+  divider.addEventListener('pointerdown', (down: PointerEvent) => {
+    down.preventDefault();
+    divider.setPointerCapture?.(down.pointerId);
+    const left = tocPane.getBoundingClientRect().left;
+    let width: number | undefined;
+    const move = (e: PointerEvent) => (width = setTocWidth(shell, e.clientX - left));
+    const up = () => {
+      divider.removeEventListener('pointermove', move);
+      divider.removeEventListener('pointerup', up);
+      divider.removeEventListener('pointercancel', up);
+      if (width !== undefined) done(width);
+    };
+    divider.addEventListener('pointermove', move);
+    divider.addEventListener('pointerup', up);
+    divider.addEventListener('pointercancel', up);
+  });
+}
+
+export function showEmpty(shell: Shell, recent: string[], open: (path: string) => void): void {
+  const heading = document.createElement('p');
+  heading.className = 'empty-hint';
+  heading.textContent = '拖放 .md 檔到這裡，或按 Ctrl+O 開啟';
+  const list = document.createElement('ul');
+  list.append(
+    ...recent.map((path) => {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = path;
+      button.addEventListener('click', () => open(path));
+      item.append(button);
+      return item;
+    }),
+  );
+  shell.empty.replaceChildren(heading, list);
+  shell.empty.hidden = false;
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function showToast(shell: Shell, message: string): void {
+  shell.toast.textContent = message;
+  shell.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (shell.toast.hidden = true), 5000);
+}
