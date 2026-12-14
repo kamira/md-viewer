@@ -14,6 +14,11 @@ import {
   type Renderer,
 } from '../diagrams';
 
+// Vega asks for a canvas while being imported; jsdom has none and says so.
+vi.hoisted(() => {
+  HTMLCanvasElement.prototype.getContext = () => null;
+});
+
 const seen = vi.hoisted(() => ({
   mathLoads: 0,
   embed: [] as unknown[][],
@@ -390,6 +395,15 @@ describe('renderers', () => {
     });
   });
 
+  it('gives vega a loader that refuses everything', async () => {
+    seen.embed.length = 0;
+    await run('vega-lite', '{}');
+    const { loader } = seen.embed[0][2] as { loader: Record<string, (uri: string) => Promise<unknown>> };
+    for (const method of ['load', 'sanitize', 'http', 'file']) {
+      await expect(loader[method]('https://evil.example/')).rejects.toThrow('不支援外部資料');
+    }
+  });
+
   it('refuses a vega spec that is not an object', async () => {
     seen.embed.length = 0;
     // vega-embed would fetch a string as a URL.
@@ -426,5 +440,39 @@ describe('renderers', () => {
     expect(css).toContain('text{');
     // Whatever those rules do to the host, it cannot paint outside the box.
     expect(el.style.contain).toBe('paint');
+  });
+
+  it('wavedrom labels cannot add links, images or other markup', async () => {
+    const url = 'https://evil.example/';
+    const labels = [
+      ['a', { href: url }, 'link'],
+      ['a', { 'xlink:href': url }, 'link'],
+      ['img', { src: url }],
+      ['form', { action: url }, ['button', {}, 'go']],
+      ['foreignObject', {}, ['iframe', { src: url }]],
+      ['meta', { 'http-equiv': 'refresh', content: `0;url=${url}` }],
+      ['image', { href: url }],
+      ['use', { 'xlink:href': `${url}x.svg#a` }],
+      ['rect', { onclick: 'go()', fill: `url(${url}p.svg#a)`, width: 1 }],
+      ['text', { style: 'fill: URL( //evil.example/p )' }, 'styled'],
+      ['style', {}, `@import "${url}a.css";`],
+      ['style', {}, 'rect { fill: u\\72l(//evil.example/p) }'],
+    ];
+    const source = JSON.stringify({ signal: labels.map((name) => ({ name, wave: 'p' })) });
+    const el = await run('wavedrom', source);
+    const shadow = el.firstElementChild!.shadowRoot!;
+    expect(shadow.querySelector('a, img, form, button, foreignObject, iframe, meta, image')).toBeNull();
+    expect(shadow.innerHTML).not.toContain('evil');
+    expect(shadow.innerHTML).not.toContain('onclick');
+  });
+
+  it('wavedrom keeps what its drawings are made of', async () => {
+    const source = "{ signal: [ { name: ['tspan', {}, 'a&nbsp;b'], wave: 'p.', node: '.x' }, { wave: '01', node: '.y' } ], edge: ['x~>y e'] }";
+    const shadow = (await run('wavedrom', source)).firstElementChild!.shadowRoot!;
+    expect(shadow.querySelector('use')!.getAttribute('xlink:href')).toMatch(/^#/);
+    expect(shadow.querySelector('marker path')).not.toBeNull();
+    expect(shadow.querySelector('style')!.textContent).toContain('text{');
+    expect(shadow.textContent).toContain('a\u00a0b');
+    expect(shadow.textContent).toContain('e');
   });
 });
