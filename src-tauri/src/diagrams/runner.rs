@@ -2,13 +2,18 @@
 
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::DiagramError;
 
 const MAX_STDERR_CHARS: usize = 2000;
+const MAX_STDOUT_BYTES: usize = 32 * 1024 * 1024;
+/// How long output may still arrive once the tool has exited.
+const PIPE_GRACE: Duration = Duration::from_millis(500);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -19,7 +24,7 @@ pub struct ToolOutput {
 }
 
 /// A tool that exits with a non-zero code is `Failed` with its stderr, so
-/// `success` is true in every `Ok`.
+/// `success` is true in every `Ok`. Writing more than 32 MiB is `Failed` too.
 pub fn run_tool(
     mut cmd: Command,
     stdin: Option<&[u8]>,
@@ -52,11 +57,18 @@ pub fn run_tool(
         // A tool may exit without reading all of its input.
         thread::spawn(move || pipe.write_all(&input));
     }
-    let stdout = drain(child.stdout.take(), u64::MAX);
+    let stdout = drain(child.stdout.take(), MAX_STDOUT_BYTES);
     // No character takes more than four bytes.
-    let stderr = drain(child.stderr.take(), 4 * MAX_STDERR_CHARS as u64);
+    let stderr = drain(child.stderr.take(), 4 * MAX_STDERR_CHARS);
+    let too_large = DiagramError::Failed {
+        message: "輸出過大".into(),
+    };
 
     let status = loop {
+        if stdout.overflowed() {
+            kill(&mut child);
+            return Err(too_large);
+        }
         if let Some(status) = child.try_wait().map_err(failed)? {
             break status;
         }
@@ -67,22 +79,30 @@ pub fn run_tool(
         thread::sleep(Duration::from_millis(10));
     };
 
-    // A process the tool started may still hold a pipe open.
-    let receive = |pipe: &Receiver<Vec<u8>>| {
-        pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| timed_out.clone())
-    };
-    let stdout = receive(&stdout)?;
-    let stderr: String = String::from_utf8_lossy(&receive(&stderr)?)
+    // A process the tool started may still hold a pipe open, so the end of the
+    // output is not waited for past a short grace.
+    let grace = Instant::now() + PIPE_GRACE;
+    stdout.wait_until(grace);
+    stderr.wait_until(grace);
+    if stdout.overflowed() {
+        return Err(too_large);
+    }
+    let stderr: String = String::from_utf8_lossy(&stderr.take())
         .chars()
         .take(MAX_STDERR_CHARS)
         .collect();
 
     if !status.success() {
-        return Err(DiagramError::Failed { message: stderr });
+        let message = if stderr.trim().is_empty() {
+            // No code means a signal ended the tool.
+            format!("工具結束碼 {}", status.code().unwrap_or(-1))
+        } else {
+            stderr
+        };
+        return Err(DiagramError::Failed { message });
     }
     Ok(ToolOutput {
-        stdout,
+        stdout: stdout.take(),
         stderr,
         success: true,
     })
@@ -94,19 +114,65 @@ fn failed(error: io::Error) -> DiagramError {
     }
 }
 
+/// What a reader thread has collected from one pipe.
+struct Drain {
+    kept: Arc<Mutex<Vec<u8>>>,
+    overflowed: Arc<AtomicBool>,
+    done: Receiver<()>,
+}
+
+impl Drain {
+    fn overflowed(&self) -> bool {
+        self.overflowed.load(Ordering::Relaxed)
+    }
+
+    /// Waits for the end of the pipe, giving up at `deadline`.
+    fn wait_until(&self, deadline: Instant) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let _ = self.done.recv_timeout(left);
+    }
+
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.kept.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
 /// Reads `pipe` to its end, keeping the first `keep` bytes.
-fn drain(pipe: Option<impl Read + Send + 'static>, keep: u64) -> Receiver<Vec<u8>> {
-    let (sender, receiver) = mpsc::channel();
+fn drain(pipe: Option<impl Read + Send + 'static>, keep: usize) -> Drain {
+    let (sender, done) = mpsc::channel();
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let overflowed = Arc::new(AtomicBool::new(false));
+    let (buffer, overflow) = (kept.clone(), overflowed.clone());
     thread::spawn(move || {
-        let mut kept = Vec::new();
         if let Some(mut pipe) = pipe {
-            // What was read before an error is still worth reporting.
-            let _ = pipe.by_ref().take(keep).read_to_end(&mut kept);
-            let _ = io::copy(&mut pipe, &mut io::sink());
+            let mut chunk = [0; 8192];
+            let mut room = keep;
+            loop {
+                let read = match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    // What was read before an error is still worth reporting.
+                    Err(_) => break,
+                };
+                let fits = read.min(room);
+                room -= fits;
+                buffer
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend_from_slice(&chunk[..fits]);
+                if fits < read {
+                    overflow.store(true, Ordering::Relaxed);
+                }
+            }
         }
-        let _ = sender.send(kept);
+        let _ = sender.send(());
     });
-    receiver
+    Drain {
+        kept,
+        overflowed,
+        done,
+    }
 }
 
 /// Kills the tool and, on Windows, whatever it started.
@@ -219,5 +285,52 @@ mod tests {
         let dir = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
         assert_ne!(dir, std::env::current_dir().unwrap());
         assert!(!dir.exists(), "{} was left behind", dir.display());
+    }
+
+    #[test]
+    fn run_tool_does_not_wait_for_a_grandchild_holding_the_pipes() {
+        let started = Instant::now();
+        let out = run_tool(
+            cmd("echo drawn& start /b ping -n 5 127.0.0.1"),
+            None,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("drawn"));
+        assert!(started.elapsed() < Duration::from_millis(1800));
+    }
+
+    fn type_file_of(len: usize) -> Result<ToolOutput, DiagramError> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("big");
+        std::fs::write(&file, vec![b'a'; len]).unwrap();
+        let line = format!("type \"{}\"", file.display());
+        run_tool(cmd(&line), None, Duration::from_secs(60))
+    }
+
+    #[test]
+    fn run_tool_returns_output_up_to_32_mib() {
+        let out = type_file_of(32 * 1024 * 1024).unwrap();
+        assert_eq!(out.stdout.len(), 32 * 1024 * 1024);
+    }
+
+    #[test]
+    fn run_tool_rejects_more_than_32_mib_of_output() {
+        assert_eq!(
+            type_file_of(32 * 1024 * 1024 + 1).err(),
+            Some(DiagramError::Failed {
+                message: "輸出過大".into()
+            })
+        );
+    }
+
+    #[test]
+    fn run_tool_reports_the_exit_code_when_stderr_is_empty() {
+        assert_eq!(
+            failure("exit 3"),
+            DiagramError::Failed {
+                message: "工具結束碼 3".into()
+            }
+        );
     }
 }

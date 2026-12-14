@@ -1,9 +1,11 @@
 //! HTML and SVG sanitizing: the only defense between a document and the webview.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use ammonia::{Builder, Url, UrlRelative};
+use markup5ever::data::NAMED_ENTITIES;
 use quick_xml::events::{BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer, XmlVersion, escape::partial_escape};
 
@@ -151,7 +153,40 @@ const SVG_ELEMENTS: [&str; 61] = [
 /// Comments, processing instructions and the doctype are dropped, and CDATA
 /// becomes escaped text, so that an HTML parser reads the result as XML does.
 pub fn sanitize_svg(svg: &str) -> String {
-    rewrite_svg(svg).unwrap_or_default()
+    rewrite_svg(&numeric_entities(svg)).unwrap_or_default()
+}
+
+/// Rewrites HTML's named character references, which XML does not define (Pikchr
+/// passes them through), as numeric ones. XML's own five and unknown names stay.
+fn numeric_entities(svg: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (start, _) in svg.match_indices('&') {
+        let after = &svg[start + 1..];
+        let len = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
+        let name = &after[..len];
+        if !after[len..].starts_with(';') || matches!(name, "amp" | "lt" | "gt" | "quot" | "apos") {
+            continue;
+        }
+        // Keyed with the `;`. The table also holds every prefix of a name, as 0.
+        let Some(&(first, second)) = NAMED_ENTITIES.get(&after[..=len]) else {
+            continue;
+        };
+        if first == 0 {
+            continue;
+        }
+        out.push_str(&svg[copied..start]);
+        for code in [first, second].into_iter().filter(|&c| c != 0) {
+            out.push_str(&format!("&#x{code:x};"));
+        }
+        // The `&`, the name and the `;`.
+        copied = start + len + 2;
+    }
+    if copied == 0 {
+        return svg.into();
+    }
+    out.push_str(&svg[copied..]);
+    out.into()
 }
 
 fn rewrite_svg(svg: &str) -> Option<String> {
@@ -734,8 +769,8 @@ mod tests {
             r#"<svg><rect a="1" a="2"/></svg>"#,
             "<svg>a & b</svg>",
             "<svg><text",
-            "<svg>&nbsp;</svg>",
-            r#"<svg a="&nbsp;"/>"#,
+            "<svg>&nosuchentity;</svg>",
+            r#"<svg a="&nosuchentity;"/>"#,
         ] {
             assert_eq!(sanitize_svg(bad), "", "{bad}");
         }
@@ -858,5 +893,22 @@ mod tests {
             assert_without(&s, &["e.com", "zz", "<g"]);
             assert!(s.to_lowercase().contains("style>"), "{s}");
         }
+    }
+
+    #[test]
+    fn svg_named_html_entities_become_numeric() {
+        let out = sanitize_svg(
+            r#"<svg><text x="a&nbsp;b">&rarr;&nbsp;&frac12;&Alpha;&NotEqualTilde; &amp;&lt;&gt;</text></svg>"#,
+        );
+        assert_eq!(
+            out,
+            "<svg><text x=\"a\u{a0}b\">&#x2192;&#xa0;&#xbd;&#x391;&#x2242;&#x338; &amp;&lt;&gt;</text></svg>"
+        );
+    }
+
+    #[test]
+    fn svg_named_entities_cannot_smuggle_markup() {
+        let out = sanitize_svg(r#"<svg><a href="javascript&colon;x()">&LT;script&GT;</a></svg>"#);
+        assert_eq!(out, "<svg><a>&#x3c;script&#x3e;</a></svg>");
     }
 }

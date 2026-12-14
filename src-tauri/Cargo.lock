@@ -1961,6 +1961,7 @@ dependencies = [
  "ammonia",
  "comrak",
  "dirs",
+ "markup5ever",
  "notify",
  "percent-encoding",
  "pikchr",

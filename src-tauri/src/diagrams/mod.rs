@@ -1,7 +1,9 @@
 //! Backend diagrams: from a `DiagramJob` to sanitized SVG.
 
 pub mod cache;
+pub mod d2;
 pub mod pikchr;
+pub mod plantuml;
 pub mod runner;
 
 use std::path::PathBuf;
@@ -63,10 +65,18 @@ pub fn render_job(job: &DiagramJob, env: &DiagramEnv) -> Result<String, DiagramE
         DiagramKind::Tikz => "tikz",
         DiagramKind::Pikchr => "pikchr",
     };
-    // No backend so far reads a setting that changes its output.
-    let key = Cache::key(kind, "", &job.source);
+    // `None` if the drawing must not be cached.
+    let opts = match job.kind {
+        DiagramKind::PlantUml => plantuml::cache_opts(&job.source, env)?,
+        DiagramKind::D2 => Some(d2::cache_opts(env)?),
+        DiagramKind::Tikz | DiagramKind::Pikchr => Some(String::new()),
+    };
+    let key = opts.map(|opts| Cache::key(kind, &opts, &job.source));
     // The disk copy can be edited or damaged, so it is sanitized again.
-    if let Some(svg) = env.cache.get(&key).map(|svg| sanitize_svg(&svg))
+    if let Some(svg) = key
+        .as_ref()
+        .and_then(|key| env.cache.get(key))
+        .map(|svg| sanitize_svg(&svg))
         && !svg.is_empty()
     {
         return Ok(svg);
@@ -74,7 +84,9 @@ pub fn render_job(job: &DiagramJob, env: &DiagramEnv) -> Result<String, DiagramE
 
     let drawn = match job.kind {
         DiagramKind::Pikchr => pikchr::render(&job.source)?,
-        DiagramKind::PlantUml | DiagramKind::D2 | DiagramKind::Tikz => {
+        DiagramKind::PlantUml => plantuml::render_plantuml(&job.source, env)?,
+        DiagramKind::D2 => d2::render_d2(&job.source, env)?,
+        DiagramKind::Tikz => {
             return Err(DiagramError::Failed {
                 message: "not implemented".into(),
             });
@@ -86,7 +98,9 @@ pub fn render_job(job: &DiagramJob, env: &DiagramEnv) -> Result<String, DiagramE
             message: "繪圖結果不是有效的 SVG".into(),
         });
     }
-    env.cache.put(&key, &svg);
+    if let Some(key) = key {
+        env.cache.put(&key, &svg);
+    }
     Ok(svg)
 }
 
@@ -114,10 +128,10 @@ mod tests {
     #[test]
     fn cache_hit_skips_render() {
         let env = env();
-        // D2 has no backend yet, so only the cache can answer.
+        // TikZ has no backend yet, so only the cache can answer.
         env.cache
-            .put(&Cache::key("d2", "", "x -> y"), "<svg><g/></svg>");
-        let svg = render_job(&job(DiagramKind::D2, "x -> y"), &env);
+            .put(&Cache::key("tikz", "", "x -> y"), "<svg><g/></svg>");
+        let svg = render_job(&job(DiagramKind::Tikz, "x -> y"), &env);
         assert_eq!(svg.as_deref(), Ok("<svg><g/></svg>"));
     }
 
@@ -125,10 +139,10 @@ mod tests {
     fn cache_hit_is_sanitized_again() {
         let env = env();
         env.cache.put(
-            &Cache::key("d2", "", "x"),
+            &Cache::key("tikz", "", "x"),
             "<svg><script>x()</script></svg>",
         );
-        let svg = render_job(&job(DiagramKind::D2, "x"), &env).unwrap();
+        let svg = render_job(&job(DiagramKind::Tikz, "x"), &env).unwrap();
         assert!(!svg.contains("script"), "{svg}");
     }
 
@@ -157,14 +171,12 @@ mod tests {
 
     #[test]
     fn kinds_without_a_backend_fail() {
-        for kind in [DiagramKind::PlantUml, DiagramKind::D2, DiagramKind::Tikz] {
-            assert_eq!(
-                render_job(&job(kind, "x"), &env()),
-                Err(DiagramError::Failed {
-                    message: "not implemented".into()
-                })
-            );
-        }
+        assert_eq!(
+            render_job(&job(DiagramKind::Tikz, "x"), &env()),
+            Err(DiagramError::Failed {
+                message: "not implemented".into()
+            })
+        );
     }
 
     #[test]
@@ -217,5 +229,15 @@ mod tests {
             }),
             r#"{"type":"failed","message":"m"}"#
         );
+    }
+
+    #[test]
+    fn pikchr_text_may_use_html_entities() {
+        let svg = render_job(
+            &job(DiagramKind::Pikchr, r#"box "a &rarr; b&nbsp;c""#),
+            &env(),
+        )
+        .unwrap();
+        assert!(svg.contains("&#x2192;"), "{svg}");
     }
 }
