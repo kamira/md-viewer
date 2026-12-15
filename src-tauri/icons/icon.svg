@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- md-viewer app icon: a page with a folded corner carrying "M↓".
+       Drawn on a 64-unit grid so every edge falls on a pixel boundary at 16x16. -->
+  <!-- page -->
+  <path d="M128 64 H768 L960 256 V896 Q960 960 896 960 H128 Q64 960 64 896 V128 Q64 64 128 64 Z" fill="#3b5bdb"/>
+  <!-- folded corner -->
+  <path d="M768 64 L960 256 H832 Q768 256 768 192 Z" fill="#a5b8ff"/>
+  <!-- M -->
+  <path d="M128 768 V320 H256 L352 448 L448 320 H576 V768 H448 V544 L352 672 L256 544 V768 Z" fill="#ffffff"/>
+  <!-- down arrow -->
+  <path d="M704 320 H832 V544 H896 V640 L768 768 L640 640 V544 H704 Z" fill="#ffffff"/>
+</svg>

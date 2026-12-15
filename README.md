@@ -1,3 +1,5 @@
+<p align="center"><img src="src-tauri/icons/128x128.png" width="96" height="96" alt="md-viewer 圖示"></p>
+
 # md-viewer
 
 輕量、完全離線的唯讀 Markdown 檢視器，用 Rust（Tauri 2）打造。雙擊 `.md` 就能開啟，支援多種圖表語法與 LaTeX 數學式，可以直接列印或匯出 PDF。
