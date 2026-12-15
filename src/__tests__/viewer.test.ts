@@ -29,6 +29,7 @@ function payload(path: string, version: number, extra: Partial<DocumentPayload> 
 }
 
 interface Open {
+  tab: number;
   path: string;
   version: number;
   done(extra?: Partial<DocumentPayload>): Promise<void>;
@@ -57,7 +58,7 @@ beforeEach(async () => {
   urls = [];
   titles = [];
   settings = { theme: 'system', toc_width: 260, toc_visible: true, recent_files: ['D:\\d\\recent.md'] };
-  replies = { get_settings: () => settings, initial_path: () => null };
+  replies = { get_settings: () => settings, take_open_paths: () => [] };
   const root = document.createElement('div');
   document.body.replaceChildren(root);
   shell = createShell(root);
@@ -69,6 +70,7 @@ beforeEach(async () => {
       const version = ++versions;
       return new Promise((resolve, reject) => {
         opens.push({
+          tab: args!.tab as number,
           path: args!.path as string,
           version,
           done: async (extra) => {
@@ -93,17 +95,32 @@ beforeEach(async () => {
 
 const A = 'D:\\d\\a.md';
 const B = 'D:\\d\\b.md';
-const shown = () => shell.document.querySelector('h1')?.textContent;
+const C = 'D:\\d\\c.md';
+const cur = () => viewer.current!;
+const page = () => cur().page;
+const scroller = () => cur().scroller;
+const shown = () => viewer.current?.page.querySelector('h1')?.textContent;
 const called = (cmd: string) => calls.filter(([c]) => c === cmd).map(([, args]) => args);
+const tabEls = () => [...shell.tabRow.querySelectorAll<HTMLElement>('.tab')];
+const tabNames = () => tabEls().map((el) => el.querySelector('.tab-title')!.textContent);
+const tabOf = (name: string) => tabEls().find((el) => el.querySelector('.tab-title')!.textContent === name)!;
+const selected = () => tabEls().filter((el) => el.getAttribute('aria-selected') === 'true').map((el) => el.querySelector('.tab-title')!.textContent);
 
 async function show(path: string, extra?: Partial<DocumentPayload>) {
   void viewer.open(path);
   await last(opens).done(extra);
 }
 
+const press = (init: KeyboardEventInit) => {
+  const event = new KeyboardEvent('keydown', { cancelable: true, ...init });
+  viewer.handleKey(event);
+  return event.defaultPrevented;
+};
+
 describe('start', () => {
   it('shows the empty screen with the recent files and applies the settings', async () => {
     expect(shell.empty.hidden).toBe(false);
+    expect(shell.tabRow.hidden).toBe(true);
     expect(shell.empty.textContent).toContain('拖放 .md 檔到這裡，或按 Ctrl+O 開啟');
     expect(shell.root.style.getPropertyValue('--toc-width')).toBe('260px');
     expect(document.documentElement.dataset.theme).toBe('light');
@@ -111,15 +128,33 @@ describe('start', () => {
     expect(opens[0].path).toBe('D:\\d\\recent.md');
     await opens[0].done();
     expect(shell.empty.hidden).toBe(true);
+    expect(tabNames()).toEqual(['recent.md']);
   });
 
-  it('opens the path the window was started with', async () => {
-    replies.initial_path = () => A;
+  it('opens each path the window was started with as a tab, the last one in front', async () => {
+    replies.take_open_paths = () => [A, B];
     const started = viewer.start();
     await settle();
+    expect(opens.map((o) => [o.tab, o.path])).toEqual([
+      [1, A],
+      [2, B],
+    ]);
     await opens[0].done();
+    await opens[1].done();
     await started;
-    expect(shown()).toBe(A);
+    expect(tabNames()).toEqual(['a.md', 'b.md']);
+    expect(shown()).toBe(B);
+  });
+
+  it('opens what a later launch asked for, in a tab', async () => {
+    await show(A);
+    replies.take_open_paths = () => [B];
+    void viewer.openRequested();
+    await settle();
+    expect(last(opens)).toMatchObject({ tab: 2, path: B });
+    await last(opens).done();
+    expect(tabNames()).toEqual(['a.md', 'b.md']);
+    expect(selected()).toEqual(['b.md']);
   });
 });
 
@@ -127,85 +162,298 @@ describe('page', () => {
   it('shows the document, its title, contents and word count', async () => {
     await show(A);
     expect(shown()).toBe(A);
-    expect(last(titles)).toBe('a.md — D:\\d');
-    expect(shell.tocList.textContent).toBe(A);
+    expect(last(titles)).toBe('a.md — md-viewer');
+    expect(cur().toc.textContent).toBe(A);
     expect(shell.statusWords.textContent).toBe(`${(1284).toLocaleString()} 字`);
     expect(shell.statusDiagrams.textContent).toBe('');
   });
 
-  it('keeps the old page when an open fails', async () => {
+  it('closes a new tab whose document cannot be read, and keeps the others', async () => {
     await show(A);
     void viewer.open(B);
+    expect(tabNames()).toEqual(['a.md', 'b.md']);
     await last(opens).fail('無法以 UTF-8 讀取此檔案');
+    expect(tabNames()).toEqual(['a.md']);
     expect(shown()).toBe(A);
     expect(shell.toast.textContent).toContain('無法以 UTF-8 讀取此檔案');
-    expect(shell.back.disabled).toBe(true);
+    expect(last(titles)).toBe('a.md — md-viewer');
+  });
+
+  it('shows the empty screen again when the only document cannot be read', async () => {
+    void viewer.open(A);
+    await last(opens).fail('x');
+    await settle();
+    expect(tabNames()).toEqual([]);
+    expect(shell.empty.hidden).toBe(false);
   });
 
   it('counts finished diagrams: done, failed and skipped, not those waiting or asking', async () => {
     await show(A, { html: box('d2', 'dg-0') + box('tikz', 'dg-1') + box('tikz', 'dg-2'), backendDiagrams: 3 });
     expect(shell.statusDiagrams.textContent).toBe('圖表 0/3 完成');
-    viewer.onDiagramReady({ version: 1, id: 'dg-0', svg: '<svg></svg>' });
-    viewer.onDiagramReady({ version: 1, id: 'dg-1', error: { type: 'consentRequired' } });
-    viewer.onDiagramReady({ version: 1, id: 'dg-2', error: { type: 'consentRequired' } });
+    viewer.onDiagramReady({ tab: 1, version: 1, id: 'dg-0', svg: '<svg></svg>' });
+    viewer.onDiagramReady({ tab: 1, version: 1, id: 'dg-1', error: { type: 'consentRequired' } });
+    viewer.onDiagramReady({ tab: 1, version: 1, id: 'dg-2', error: { type: 'consentRequired' } });
     await settle();
     expect(shell.statusDiagrams.textContent).toBe('圖表 1/3 完成');
-    shell.document.querySelector<HTMLElement>('.diagram-no')!.click();
+    page().querySelector<HTMLElement>('.diagram-no')!.click();
     await settle();
     expect(shell.statusDiagrams.textContent).toBe('圖表 3/3 完成');
   });
 
-  it('holds a diagram that arrives before its page and drops one for an older page', async () => {
+  it('holds a diagram that arrives before its page', async () => {
     void viewer.open(A);
-    viewer.onDiagramReady({ version: 1, id: 'dg-0', svg: '<svg id="new"></svg>' });
+    viewer.onDiagramReady({ tab: 1, version: 1, id: 'dg-0', svg: '<svg id="new"></svg>' });
     await opens[0].done({ html: box('d2', 'dg-0'), backendDiagrams: 1 });
-    expect(shell.document.querySelector('#new')).not.toBeNull();
+    expect(page().querySelector('#new')).not.toBeNull();
+  });
+});
+
+describe('tabs', () => {
+  it('opens a second file in a second tab and keeps each page while switching', async () => {
+    await show(A);
+    await show(B);
+    expect(tabNames()).toEqual(['a.md', 'b.md']);
+    expect(selected()).toEqual(['b.md']);
+    expect(tabOf('a.md').title).toBe(A);
+    const pageOfB = page();
+    tabOf('a.md').click();
+    expect(shown()).toBe(A);
+    expect(selected()).toEqual(['a.md']);
+    expect(last(titles)).toBe('a.md — md-viewer');
+    // B is still there, hidden, and was not read again.
+    expect(pageOfB.isConnected).toBe(true);
+    expect(pageOfB.closest('[hidden]')).not.toBeNull();
+    expect(opens.length).toBe(2);
+  });
+
+  it('switches to the open tab instead of opening a file twice, whatever its case and slashes', async () => {
+    await show(A);
+    await show(B);
+    void viewer.open('d:/D/A.MD');
+    await settle();
+    expect(opens.length).toBe(2);
+    expect(tabNames()).toEqual(['a.md', 'b.md']);
+    expect(selected()).toEqual(['a.md']);
+  });
+
+  it('opens a file asked for twice while loading in one tab', async () => {
+    void viewer.open(A);
+    void viewer.open(A);
+    await settle();
+    expect(opens.length).toBe(1);
+    expect(tabEls()[0].classList.contains('loading')).toBe(true);
+    await opens[0].done();
+    expect(tabNames()).toEqual(['a.md']);
+    expect(tabEls()[0].classList.contains('loading')).toBe(false);
+  });
+
+  it('closing the current tab shows its neighbour, and tells the backend', async () => {
+    await show(A);
+    await show(B);
+    await show(C);
+    tabOf('b.md').click();
+    press({ key: 'w', ctrlKey: true });
+    expect(tabNames()).toEqual(['a.md', 'c.md']);
+    expect(shown()).toBe(C);
+    tabOf('c.md').querySelector<HTMLElement>('.tab-close')!.click();
+    expect(shown()).toBe(A);
+    expect(called('close_tab')).toEqual([{ tab: 2 }, { tab: 3 }]);
+    expect(last(titles)).toBe('a.md — md-viewer');
+  });
+
+  it('closes a tab in the background with a middle click, and leaves the current one', async () => {
+    await show(A);
+    await show(B);
+    const down = new MouseEvent('mousedown', { button: 1, bubbles: true, cancelable: true });
+    tabOf('a.md').dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    tabOf('a.md').dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true }));
+    expect(tabNames()).toEqual(['b.md']);
+    expect(shown()).toBe(B);
+    expect(called('close_tab')).toEqual([{ tab: 1 }]);
+  });
+
+  it('closing the last tab shows the empty screen and keeps the window', async () => {
+    await show(A);
+    press({ key: 'W', ctrlKey: true });
+    await settle();
+    expect(tabNames()).toEqual([]);
+    expect(viewer.current).toBeUndefined();
+    expect(shell.empty.hidden).toBe(false);
+    expect(shell.empty.textContent).toContain('recent.md');
+    expect(shell.tabRow.hidden).toBe(true);
+    expect([shell.printButton.disabled, shell.exportButton.disabled]).toEqual([true, true]);
+    expect([shell.back.disabled, shell.forward.disabled]).toEqual([true, true]);
+    expect(last(titles)).toBe('md-viewer');
+    expect(shell.statusWords.textContent).toBe('');
+    expect(press({ key: 'w', ctrlKey: true })).toBe(true);
+  });
+
+  it('cycles with Ctrl+Tab and Ctrl+Shift+Tab', async () => {
+    await show(A);
+    await show(B);
+    await show(C);
+    expect(press({ key: 'Tab', ctrlKey: true })).toBe(true);
+    expect(selected()).toEqual(['a.md']);
+    press({ key: 'Tab', ctrlKey: true });
+    expect(selected()).toEqual(['b.md']);
+    press({ key: 'Tab', ctrlKey: true, shiftKey: true });
+    press({ key: 'Tab', ctrlKey: true, shiftKey: true });
+    expect(selected()).toEqual(['c.md']);
+  });
+
+  it('drops a load that finishes after its tab was closed', async () => {
+    void viewer.open(A);
+    press({ key: 'w', ctrlKey: true });
+    await opens[0].done();
+    expect(tabNames()).toEqual([]);
+    expect(shell.empty.hidden).toBe(false);
+    expect(shell.root.querySelector('h1')).toBeNull();
+  });
+
+  it('sends each diagram to its own tab', async () => {
+    await show(A, { html: box('d2', 'dg-0'), backendDiagrams: 1 });
     await show(B, { html: box('d2', 'dg-0'), backendDiagrams: 1 });
-    viewer.onDiagramReady({ version: 1, id: 'dg-0', svg: '<svg id="old"></svg>' });
-    expect(shell.document.querySelector('#old')).toBeNull();
+    const [pageA, pageB] = viewer.tabs.map((t) => t.page);
+    viewer.onDiagramReady({ tab: 1, version: 1, id: 'dg-0', svg: '<svg id="a"></svg>' });
+    expect(pageA.querySelector('#a')).not.toBeNull();
+    expect(pageB.querySelector('#a')).toBeNull();
+    // Tab 2's id with tab 1's version, and a tab that does not exist, change nothing.
+    viewer.onDiagramReady({ tab: 2, version: 1, id: 'dg-0', svg: '<svg id="wrong"></svg>' });
+    viewer.onDiagramReady({ tab: 9, version: 2, id: 'dg-0', svg: '<svg id="wrong"></svg>' });
+    await settle();
+    expect(shell.root.querySelector('#wrong')).toBeNull();
+    expect(shell.statusDiagrams.textContent).toBe('圖表 0/1 完成');
+    tabOf('a.md').click();
+    expect(shell.statusDiagrams.textContent).toBe('圖表 1/1 完成');
+  });
+
+  it('keeps folds and the contents of each tab apart', async () => {
+    const toc = [
+      { level: 1, text: 'p', id: 'p' },
+      { level: 2, text: 'c', id: 'c' },
+    ];
+    await show(A, { html: '<h1 id="p">p</h1><h2 id="c">c</h2>', toc });
+    cur().toc.querySelector<HTMLElement>('.toc-toggle')!.click();
+    const tocA = cur().toc;
+    await show(B, { html: '<h1 id="p">p</h1><h2 id="c">c</h2>', toc });
+    expect(cur().toc).not.toBe(tocA);
+    expect(tocA.hidden).toBe(true);
+    expect(cur().toc.querySelector<HTMLElement>('.toc-item[data-id="c"]')!.closest<HTMLElement>('.toc-row')!.hidden).toBe(false);
+    tabOf('a.md').click();
+    expect(tocA.hidden).toBe(false);
+    expect(tocA.querySelector<HTMLElement>('.toc-item[data-id="c"]')!.closest<HTMLElement>('.toc-row')!.hidden).toBe(true);
+  });
+
+  it('a link to another document opens it in a tab and scrolls to its heading', async () => {
+    await show(A);
+    replies.resolve_link = () => ({ type: 'markdown', path: B, fragment: 'sec' });
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function () {
+      scrolled.push(this);
+    };
+    void viewer.followLink('b.md#sec');
+    await settle();
+    expect(called('resolve_link')).toEqual([{ tab: 1, from: A, href: 'b.md#sec' }]);
+    expect(last(opens)).toMatchObject({ tab: 2, path: B });
+    await last(opens).done({ html: '<h2 id="sec">s</h2>' });
+    expect(last(scrolled)?.id).toBe('sec');
+    expect(tabNames()).toEqual(['a.md', 'b.md']);
+  });
+
+  it('a link to a document already open switches to its tab and scrolls there', async () => {
+    await show(A);
+    await show(B, { html: '<h1>b</h1><h2 id="sec">s</h2>' });
+    tabOf('a.md').click();
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function () {
+      scrolled.push(this);
+    };
+    replies.resolve_link = () => ({ type: 'markdown', path: B.toUpperCase(), fragment: 'sec' });
+    await viewer.followLink('b.md#sec');
+    await settle();
+    expect(opens.length).toBe(2);
+    expect(selected()).toEqual(['b.md']);
+    expect(scrolled.filter((e) => e.closest('.page')).map((e) => e.id)).toEqual(['sec']);
+  });
+
+  it('reloads a hidden tab only when it is shown again', async () => {
+    await show(A);
+    await show(B);
+    viewer.onDocumentChanged(1, A);
+    await settle();
+    expect(opens.length).toBe(2);
+    tabOf('a.md').click();
+    expect(last(opens)).toMatchObject({ tab: 1, path: A });
+    await last(opens).done({ html: '<h1>new</h1>' });
+    expect(shown()).toBe('new');
+    expect(shell.statusRefresh.textContent).toBe('已於 14:32 自動重新整理');
+  });
+
+  it('shows a page that arrived while its tab was hidden when it is shown', async () => {
+    await show(A);
+    void viewer.open(B);
+    tabOf('a.md').click();
+    await last(opens).done({ html: '<h1>b</h1>' });
+    expect(shown()).toBe(A);
+    tabOf('b.md').click();
+    expect(shown()).toBe('b');
+    expect(last(titles)).toBe('b.md — md-viewer');
+  });
+
+  it('ignores a change for a tab that is closed', async () => {
+    await show(A);
+    press({ key: 'w', ctrlKey: true });
+    viewer.onDocumentChanged(1, A);
+    await settle();
+    expect(opens.length).toBe(1);
+  });
+
+  it('keeps the selected tab in view', async () => {
+    const seen: Element[] = [];
+    Element.prototype.scrollIntoView = function () {
+      seen.push(this);
+    };
+    await show(A);
+    await show(B);
+    tabOf('a.md').click();
+    expect(seen).toContain(tabOf('a.md'));
   });
 });
 
 describe('automatic refresh', () => {
   it('reloads the same document, keeps the scroll position and says when', async () => {
     await show(A);
-    shell.content.scrollTop = 300;
-    viewer.onDocumentChanged(A);
+    scroller().scrollTop = 300;
+    viewer.onDocumentChanged(1, A);
     await last(opens).done({ html: '<h1>new</h1>' });
+    expect(last(opens).tab).toBe(1);
     expect(shown()).toBe('new');
-    expect(shell.content.scrollTop).toBe(300);
+    expect(scroller().scrollTop).toBe(300);
     expect(shell.statusRefresh.textContent).toBe('已於 14:32 自動重新整理');
     expect(shell.back.disabled).toBe(true);
   });
 
-  it('does not clobber a navigation in flight', async () => {
+  it('reloads only the tab whose file changed', async () => {
     await show(A);
-    void viewer.open(B);
-    viewer.onDocumentChanged(A);
-    expect(opens.length).toBe(2);
-    await opens[1].done();
-    expect(shown()).toBe(B);
-  });
-
-  it('reloads the old document after all if that navigation fails', async () => {
-    await show(A);
-    void viewer.open(B);
-    viewer.onDocumentChanged(A);
-    await opens[1].fail('x');
-    expect(opens[2].path).toBe(A);
+    await show(B);
+    viewer.onDocumentChanged(2, B);
+    expect(last(opens)).toMatchObject({ tab: 2, path: B });
+    expect(opens.length).toBe(3);
   });
 
   it('lets only the latest request win', async () => {
-    void viewer.open(A);
-    void viewer.open(B);
-    await opens[1].done();
-    await opens[0].done();
-    expect(shown()).toBe(B);
+    await show(A);
+    void viewer.reload();
+    viewer.onDocumentChanged(1, A);
+    await opens[2].done({ html: '<h1>newest</h1>' });
+    await opens[1].done({ html: '<h1>older</h1>' });
+    expect(shown()).toBe('newest');
   });
 
   it('reads again a document that changed while being loaded', async () => {
     void viewer.open(A);
-    viewer.onDocumentChanged(A);
+    viewer.onDocumentChanged(1, A);
     expect(opens.length).toBe(2);
     await opens[0].done({ html: '<h1>stale</h1>' });
     expect(shown()).toBeUndefined();
@@ -213,48 +461,29 @@ describe('automatic refresh', () => {
     expect(shown()).toBe(A);
     expect(shell.back.disabled).toBe(true);
   });
-
-  it('ignores a document that is no longer shown', async () => {
-    await show(A);
-    await show(B);
-    viewer.onDocumentChanged(A);
-    expect(opens.length).toBe(2);
-  });
 });
 
-describe('history', () => {
-  it('goes back to where the reader was, and forward again', async () => {
+describe('backend and page', () => {
+  it('reads the page on screen again when a failed load overtook another', async () => {
     await show(A);
-    shell.content.scrollTop = 150;
-    await show(B);
-    expect(shell.back.disabled).toBe(false);
-    shell.content.scrollTop = 40;
-    shell.back.click();
-    await last(opens).done();
+    void viewer.reload();
+    void viewer.reload();
+    await opens[2].fail('x');
+    expect(opens[3]).toMatchObject({ tab: 1, path: A });
+    scroller().scrollTop = 70;
+    await opens[3].done();
+    await opens[1].done({ html: '<h1>late</h1>' });
     expect(shown()).toBe(A);
-    expect(shell.content.scrollTop).toBe(150);
-    shell.forward.click();
-    await last(opens).done();
-    expect(shown()).toBe(B);
-    expect(shell.content.scrollTop).toBe(40);
+    expect(scroller().scrollTop).toBe(70);
   });
 
-  it('keeps the page on screen in the history when another open overtakes going back', async () => {
+  it('does not read again after a failure that overtook nothing', async () => {
     await show(A);
-    await show(B);
-    shell.back.click();
-    await show('D:\\d\\c.md');
-    shell.back.click();
-    expect(last(opens).path).toBe(B);
-  });
-
-  it('stays in place when going back fails', async () => {
-    await show(A);
-    await show(B);
-    shell.back.click();
+    void viewer.reload();
     await last(opens).fail('x');
-    expect(shell.back.disabled).toBe(false);
-    expect(shell.forward.disabled).toBe(true);
+    expect(opens.length).toBe(2);
+    expect(shown()).toBe(A);
+    expect(tabNames()).toEqual(['a.md']);
   });
 });
 
@@ -270,41 +499,35 @@ describe('links', () => {
     expect(called('resolve_link')).toEqual([]);
   });
 
-  it('follows a markdown link to its heading', async () => {
-    replies.resolve_link = () => ({ type: 'markdown', path: B, fragment: 'sec' });
-    const scrolled: Element[] = [];
-    Element.prototype.scrollIntoView = function () {
-      scrolled.push(this);
-    };
-    void viewer.followLink('b.md#sec');
-    await settle();
-    expect(called('resolve_link')).toEqual([{ from: A, href: 'b.md#sec' }]);
-    await last(opens).done({ html: '<h2 id="sec">s</h2>' });
-    expect(last(scrolled)?.id).toBe('sec');
-  });
-
   it('scrolls to a heading of this page, percent-encoded or not', async () => {
     const scrolled: Element[] = [];
     Element.prototype.scrollIntoView = function () {
       scrolled.push(this);
     };
-    shell.document.innerHTML = '<h2 id="安裝">s</h2>';
+    page().innerHTML = '<h2 id="安裝">s</h2>';
     await viewer.followLink('#%E5%AE%89%E8%A3%9D');
     expect(scrolled.map((e) => e.id)).toEqual(['安裝']);
   });
 
-  it('leaves it to the backend to open another file, and says when it only showed it', async () => {
+  it('leaves it to the backend to open another file, for this tab, and says when it only showed it', async () => {
     let how = 'opened';
     replies.open_file = () => how;
     replies.resolve_link = () => ({ type: 'other', path: 'D:\\d\\x.pdf' });
     await viewer.followLink('x.pdf');
-    expect(called('open_file')).toEqual([{ path: 'D:\\d\\x.pdf' }]);
+    expect(called('open_file')).toEqual([{ tab: 1, path: 'D:\\d\\x.pdf' }]);
     expect(shell.statusRefresh.textContent).toBe('');
     how = 'revealed';
     replies.resolve_link = () => ({ type: 'other', path: 'D:\\d\\LICENSE' });
     await viewer.followLink('LICENSE');
     expect(called('open_file').length).toBe(2);
     expect(shell.statusRefresh.textContent).toBe('已在資料夾中顯示：LICENSE');
+  });
+
+  it('asks the backend about links of the tab they are in', async () => {
+    await show(B);
+    replies.resolve_link = () => ({ type: 'missing', path: 'x' });
+    await viewer.followLink('x.txt');
+    expect(called('resolve_link')).toEqual([{ tab: 2, from: B, href: 'x.txt' }]);
   });
 
   it('shows why a file could not be opened', async () => {
@@ -322,45 +545,18 @@ describe('links', () => {
 });
 
 describe('TikZ consent', () => {
-  it('passes the answer on and shows a failure in place of the waiting boxes', async () => {
+  it('passes the answer on for its tab and shows a failure in place of the waiting boxes', async () => {
     replies.allow_tikz = () => Promise.reject('無法儲存設定：x');
-    await show(A, { html: box('tikz', 'dg-0') + box('d2', 'dg-1'), backendDiagrams: 2 });
-    viewer.onDiagramReady({ version: 1, id: 'dg-0', error: { type: 'consentRequired' } });
-    shell.document.querySelector<HTMLElement>('.diagram-always')!.click();
+    await show(A);
+    await show(B, { html: box('tikz', 'dg-0') + box('d2', 'dg-1'), backendDiagrams: 2 });
+    viewer.onDiagramReady({ tab: 2, version: 2, id: 'dg-0', error: { type: 'consentRequired' } });
+    page().querySelector<HTMLElement>('.diagram-always')!.click();
     await settle();
-    expect(called('allow_tikz')).toEqual([{ path: A, version: 1, always: true }]);
-    const [tikz, d2] = shell.document.querySelectorAll<HTMLElement>('.diagram');
+    expect(called('allow_tikz')).toEqual([{ tab: 2, path: B, version: 2, always: true }]);
+    const [tikz, d2] = page().querySelectorAll<HTMLElement>('.diagram');
     expect(tikz.dataset.state).toBe('error');
     expect(tikz.textContent).toContain('無法儲存設定：x');
     expect(d2.dataset.state).toBe('pending');
-  });
-});
-
-describe('backend and page', () => {
-  it('reads the page on screen again when a failed open overtook another', async () => {
-    await show(A);
-    void viewer.open('D:\\d\\slow.md');
-    void viewer.open(B);
-    await opens[2].fail('x');
-    expect(opens[3].path).toBe(A);
-    shell.content.scrollTop = 70;
-    await opens[3].done();
-    await opens[1].done();
-    expect(shown()).toBe(A);
-    expect(shell.content.scrollTop).toBe(70);
-    expect(shell.back.disabled).toBe(true);
-  });
-
-  it('does not read again after a failure that overtook nothing, or twice', async () => {
-    await show(A);
-    void viewer.open(B);
-    await last(opens).fail('x');
-    expect(opens.length).toBe(2);
-    void viewer.open(B);
-    void viewer.open(B);
-    await last(opens).fail('x');
-    await last(opens).fail('gone');
-    expect(opens.length).toBe(5);
   });
 });
 
@@ -378,31 +574,25 @@ describe('theme', () => {
     await settle();
     expect(called('update_ui_settings')).toEqual([{ theme: 'light' }, { theme: 'dark' }, { theme: 'system' }]);
   });
+
+  it('draws a hidden tab again only when it is shown', async () => {
+    await show(A, { html: box('mermaid'), frontendDiagrams: 1 });
+    await vi.waitFor(() => expect(mermaid.themes).toEqual(['default']));
+    await show(B);
+    shell.themeButton.click();
+    shell.themeButton.click();
+    await settle();
+    expect(mermaid.themes).toEqual(['default']);
+    tabOf('a.md').click();
+    await vi.waitFor(() => expect(mermaid.themes).toEqual(['default', 'dark']));
+  });
 });
 
 describe('input', () => {
-  const press = (init: KeyboardEventInit) => {
-    const event = new KeyboardEvent('keydown', { cancelable: true, ...init });
-    viewer.handleKey(event);
-    return event.defaultPrevented;
-  };
-
   it('opens a picked file with Ctrl+O', async () => {
     expect(press({ key: 'o', ctrlKey: true })).toBe(true);
     await settle();
     expect(opens[0].path).toBe('D:\\d\\picked.md');
-  });
-
-  it('reloads with F5 and moves through history with Alt and the side buttons', async () => {
-    await show(A);
-    await show(B);
-    expect(press({ key: 'F5' })).toBe(true);
-    await last(opens).done();
-    expect(press({ key: 'ArrowLeft', altKey: true })).toBe(true);
-    expect(last(opens).path).toBe(A);
-    await last(opens).done();
-    viewer.handleMouseButton(new MouseEvent('mouseup', { button: 4, cancelable: true }));
-    expect(last(opens).path).toBe(B);
   });
 
   it('keeps the webview from printing or reloading by itself', () => {
@@ -412,11 +602,20 @@ describe('input', () => {
     expect(press({ key: 'c', ctrlKey: true })).toBe(false);
   });
 
-  it('accepts only a dropped markdown file', () => {
-    viewer.openDropped(['D:\\x.txt', 'D:\\y.MARKDOWN']);
-    expect(opens.map((o) => o.path)).toEqual(['D:\\y.MARKDOWN']);
+  it('reloads the current tab with F5', async () => {
+    await show(A);
+    await show(B);
+    expect(press({ key: 'F5' })).toBe(true);
+    expect(last(opens)).toMatchObject({ tab: 2, path: B });
+  });
+
+  it('opens every dropped markdown file in a tab, and nothing else', async () => {
+    viewer.openDropped(['D:\\x.txt', 'D:\\y.MARKDOWN', 'D:\\z.md']);
+    expect(opens.map((o) => o.path)).toEqual(['D:\\y.MARKDOWN', 'D:\\z.md']);
+    await settle();
+    expect(tabNames()).toEqual(['y.MARKDOWN', 'z.md']);
     viewer.openDropped(['D:\\x.txt']);
-    expect(opens.length).toBe(1);
+    expect(opens.length).toBe(2);
     expect(shell.toast.textContent).toContain('.md');
   });
 
@@ -430,12 +629,18 @@ describe('input', () => {
 describe('printing', () => {
   const buttons = () => [shell.printButton.disabled, shell.exportButton.disabled];
 
-  it('offers printing once a document is shown', async () => {
+  it('offers printing of the tab on screen once it shows a document', async () => {
     expect(buttons()).toEqual([true, true]);
-    expect(viewer.path).toBeUndefined();
+    expect(viewer.printed()).toBeUndefined();
     await show(A);
     expect(buttons()).toEqual([false, false]);
-    expect(viewer.path).toBe(A);
+    void viewer.open(B);
+    expect(buttons()).toEqual([true, true]);
+    expect(viewer.printed()).toBeUndefined();
+    await last(opens).done();
+    expect(viewer.printed()).toEqual({ tab: 2, path: B, page: page() });
+    tabOf('a.md').click();
+    expect(viewer.printed()).toMatchObject({ tab: 1, path: A });
   });
 
   it('is light while printing and draws the diagrams again', async () => {
@@ -447,7 +652,7 @@ describe('printing', () => {
     viewer.setPrinting(true);
     expect(document.documentElement.dataset.theme).toBe('light');
     // Waiting can begin at once: the old drawing no longer counts.
-    expect(shell.document.querySelector('.diagram')!.getAttribute('data-state')).toBe('pending');
+    expect(page().querySelector('.diagram')!.getAttribute('data-state')).toBe('pending');
     await vi.waitFor(() => expect(mermaid.themes).toEqual(['dark', 'default']));
 
     viewer.setPrinting(false);
@@ -465,15 +670,16 @@ describe('printing', () => {
   });
 });
 
-describe('contents highlight', () => {
-  // A page laid out by hand: where each heading starts, and how far the page can scroll.
+describe('contents and section history', () => {
+  // A page laid out by hand: where each heading starts, and how far each page can scroll.
   // The last section is short, so its heading cannot reach the top.
   let layout: Record<string, number>;
   let maxScroll: number;
-  let scrollTop: number;
+  const tops = new WeakMap<Element, number>();
   const saved = {
     rect: Element.prototype.getBoundingClientRect,
     scrollIntoView: Element.prototype.scrollIntoView,
+    scrollTop: Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!,
   };
   const html = '<h1 id="s0">0</h1><h2 id="s1">1</h2><h2 id="s2">2</h2>';
   const toc = [
@@ -481,43 +687,50 @@ describe('contents highlight', () => {
     { level: 2, text: '1', id: 's1' },
     { level: 2, text: '2', id: 's2' },
   ];
-  const active = () => [...shell.tocList.querySelectorAll<HTMLElement>('.toc-item.active')].map((i) => i.dataset.id);
-  const scrollTo = (top: number) => {
-    shell.content.scrollTop = top;
-    shell.content.dispatchEvent(new Event('scroll'));
+  const active = () => [...cur().toc.querySelectorAll<HTMLElement>('.toc-item.active')].map((i) => i.dataset.id);
+  const top = () => scroller().scrollTop;
+  const scrollTo = (y: number) => {
+    scroller().scrollTop = y;
+    scroller().dispatchEvent(new Event('scroll'));
   };
   /** Something above the headings grows, and the browser keeps the page still (scroll anchoring). */
   const growAbove = async (by: number) => {
     for (const id of ['s1', 's2']) layout[id] += by;
     maxScroll += by;
-    scrollTo(scrollTop + by);
+    scrollTo(top() + by);
     await settle();
   };
+  const item = (id: string) => cur().toc.querySelector<HTMLElement>(`.toc-item[data-id="${id}"]`)!;
 
   beforeEach(() => {
     layout = { s0: 0, s1: 500, s2: 1000 };
     maxScroll = 800;
-    scrollTop = 0;
-    Object.defineProperty(shell.content, 'scrollTop', {
+    Object.defineProperty(Element.prototype, 'scrollTop', {
       configurable: true,
-      get: () => scrollTop,
-      set: (value: number) => void (scrollTop = Math.max(0, Math.min(value, maxScroll))),
+      get() {
+        return tops.get(this) ?? 0;
+      },
+      set(value: number) {
+        tops.set(this, Math.max(0, Math.min(value, maxScroll)));
+      },
     });
     Element.prototype.getBoundingClientRect = function () {
-      const top = this.id in layout ? layout[this.id] - scrollTop : 0;
-      return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top } as DOMRect;
+      const page = this.closest('.page');
+      const y = this.id in layout && page ? layout[this.id] - page.scrollTop : 0;
+      return { top: y, bottom: y, left: 0, right: 0, width: 0, height: 0, x: 0, y } as DOMRect;
     };
     Element.prototype.scrollIntoView = function () {
-      shell.content.scrollTop = layout[this.id];
+      // Tabs in the tab row are kept in view too.
+      const page = this.closest('.page');
+      if (page) page.scrollTop = layout[this.id];
     };
   });
 
   afterEach(() => {
     Element.prototype.getBoundingClientRect = saved.rect;
     Element.prototype.scrollIntoView = saved.scrollIntoView;
+    Object.defineProperty(Element.prototype, 'scrollTop', saved.scrollTop);
   });
-
-  const item = (id: string) => shell.tocList.querySelector<HTMLElement>(`.toc-item[data-id="${id}"]`)!;
 
   it('follows the scroll position', async () => {
     await show(A, { html, toc });
@@ -528,7 +741,7 @@ describe('contents highlight', () => {
   it('marks a section jumped to from the contents, even one whose heading cannot reach the top', async () => {
     await show(A, { html, toc });
     item('s2').click();
-    expect(scrollTop).toBe(800);
+    expect(top()).toBe(800);
     expect(active()).toEqual(['s2']);
     scrollTo(800); // The scroll event of the jump itself.
     expect(active()).toEqual(['s2']);
@@ -559,5 +772,86 @@ describe('contents highlight', () => {
     expect(active()).toEqual(['s0']);
     scrollTo(800); // End.
     expect(active()).toEqual(['s1']);
+  });
+
+  it('steps back and forward through contents jumps and # links, without reading the file again', async () => {
+    await show(A, { html, toc });
+    expect([shell.back.disabled, shell.forward.disabled]).toEqual([true, true]);
+    item('s1').click();
+    expect(top()).toBe(500);
+    await viewer.followLink('#s2');
+    expect(top()).toBe(800);
+    expect([shell.back.disabled, shell.forward.disabled]).toEqual([false, true]);
+    shell.back.click();
+    expect(top()).toBe(500);
+    expect(active()).toEqual(['s1']);
+    shell.back.click();
+    expect(top()).toBe(0);
+    expect([shell.back.disabled, shell.forward.disabled]).toEqual([true, false]);
+    shell.forward.click();
+    shell.forward.click();
+    expect(top()).toBe(800);
+    expect(active()).toEqual(['s2']);
+    expect(opens.length).toBe(1);
+  });
+
+  it('goes back to where the reader scrolled to, once they left the heading', async () => {
+    await show(A, { html, toc });
+    item('s1').click();
+    scrollTo(620);
+    item('s2').click();
+    shell.back.click();
+    expect(top()).toBe(620);
+    expect(active()).toEqual(['s1']);
+  });
+
+  it('moves with Alt+← / Alt+→ and the side buttons of a mouse', async () => {
+    await show(A, { html, toc });
+    item('s1').click();
+    expect(press({ key: 'ArrowLeft', altKey: true })).toBe(true);
+    expect(top()).toBe(0);
+    viewer.handleMouseButton(new MouseEvent('mouseup', { button: 4, cancelable: true }));
+    expect(top()).toBe(500);
+    viewer.handleMouseButton(new MouseEvent('mouseup', { button: 3, cancelable: true }));
+    expect(top()).toBe(0);
+  });
+
+  it('keeps each tab its own history, and the arrows follow the tab on screen', async () => {
+    await show(A, { html, toc });
+    item('s1').click();
+    item('s2').click();
+    replies.resolve_link = () => ({ type: 'markdown', path: B, fragment: null });
+    void viewer.followLink('b.md');
+    await settle();
+    await last(opens).done({ html, toc });
+    // A link to another document goes into no history.
+    expect([shell.back.disabled, shell.forward.disabled]).toEqual([true, true]);
+    item('s1').click();
+    tabOf('a.md').click();
+    expect(top()).toBe(800);
+    shell.back.click();
+    shell.back.click();
+    expect(top()).toBe(0);
+    expect([shell.back.disabled, shell.forward.disabled]).toEqual([true, false]);
+    tabOf('b.md').click();
+    expect(top()).toBe(500);
+    expect([shell.back.disabled, shell.forward.disabled]).toEqual([false, true]);
+  });
+
+  it('keeps the history through a reload, and uses the scroll offset of a heading that is gone', async () => {
+    await show(A, { html, toc });
+    item('s1').click();
+    item('s2').click();
+    viewer.onDocumentChanged(1, A);
+    delete layout.s1;
+    await last(opens).done({ html: '<h1 id="s0">0</h1><h2 id="s2">2</h2>', toc: [toc[0], toc[2]] });
+    expect(shell.back.disabled).toBe(false);
+    shell.back.click();
+    expect(top()).toBe(500);
+    shell.back.click();
+    expect(top()).toBe(0);
+    shell.forward.click();
+    shell.forward.click();
+    expect(top()).toBe(800);
   });
 });

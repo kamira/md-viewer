@@ -214,36 +214,50 @@ describe('backend results', () => {
 
 describe('results that arrive early', () => {
   it('holds newer versions until their page is shown', () => {
+    const buffer: BackendResult[] = [];
     const old = page(box('d2', 'a', 'dg-0'));
-    bufferBackendResult(ready('dg-0', '<svg class="v2"/>', 2));
-    bufferBackendResult(ready('dg-0', '<svg class="v3"/>', 3));
-    flushBuffered(old, 1);
+    bufferBackendResult(buffer, ready('dg-0', '<svg class="v2"/>', 2));
+    bufferBackendResult(buffer, ready('dg-0', '<svg class="v3"/>', 3));
+    flushBuffered(old, 1, buffer);
     expect(pendingCount(old)).toBe(1);
 
     const second = page(box('d2', 'a', 'dg-0'));
-    flushBuffered(second, 2);
+    flushBuffered(second, 2, buffer);
     expect(second.querySelector('svg.v2')).not.toBeNull();
 
     const third = page(box('d2', 'a', 'dg-0'));
-    flushBuffered(third, 3);
+    flushBuffered(third, 3, buffer);
     expect(third.querySelector('svg.v3')).not.toBeNull();
   });
 
   it('drops versions older than the page shown', () => {
-    bufferBackendResult(ready('dg-0', '<svg/>', 4));
-    flushBuffered(page(box('d2', 'a', 'dg-0')), 5);
+    const buffer: BackendResult[] = [];
+    bufferBackendResult(buffer, ready('dg-0', '<svg/>', 4));
+    flushBuffered(page(box('d2', 'a', 'dg-0')), 5, buffer);
     // Had it been kept, this would apply it.
     const root = page(box('d2', 'a', 'dg-0'));
-    flushBuffered(root, 4);
+    flushBuffered(root, 4, buffer);
     expect(pendingCount(root)).toBe(1);
   });
 
   it('applies a held result only once', () => {
-    bufferBackendResult(ready('dg-0', '<svg/>', 6));
-    flushBuffered(page(box('d2', 'a', 'dg-0')), 6);
+    const buffer: BackendResult[] = [];
+    bufferBackendResult(buffer, ready('dg-0', '<svg/>', 6));
+    flushBuffered(page(box('d2', 'a', 'dg-0')), 6, buffer);
     const root = page(box('d2', 'a', 'dg-0'));
-    flushBuffered(root, 6);
+    flushBuffered(root, 6, buffer);
     expect(pendingCount(root)).toBe(1);
+  });
+
+  it("keeps one tab's buffer from dropping another's results", () => {
+    const [mine, theirs]: BackendResult[][] = [[], []];
+    bufferBackendResult(mine, ready('dg-0', '<svg class="mine"/>', 7));
+    bufferBackendResult(theirs, ready('dg-0', '<svg/>', 8));
+    // Another tab shows a newer version first.
+    flushBuffered(page(box('d2', 'a', 'dg-0')), 8, theirs);
+    const root = page(box('d2', 'a', 'dg-0'));
+    flushBuffered(root, 7, mine);
+    expect(root.querySelector('svg.mine')).not.toBeNull();
   });
 });
 
@@ -286,7 +300,7 @@ describe('TikZ consent', () => {
     hooks.onConsent = allowed;
     applyBackendResult(root, 1, ready('dg-0', consent));
     press(first(root), label);
-    expect(allowed).toHaveBeenCalledExactlyOnceWith(always);
+    expect(allowed).toHaveBeenCalledExactlyOnceWith(root, always);
     expect(first(root).textContent).toContain('TikZ 圖繪製中…');
     expect(first(root).querySelector('button')).toBeNull();
     expect(pendingCount(root)).toBe(3);

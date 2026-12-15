@@ -28,14 +28,15 @@ const viewer = new Viewer(shell, {
 
 initPrinting({
   shell,
-  currentPath: () => viewer.path,
+  current: () => viewer.printed(),
   setPrinting: (on) => viewer.setPrinting(on),
   invoke,
   reveal: (path) => revealItemInDir(path),
 });
 shell.printButton.addEventListener('click', () => void printDocument());
 shell.exportButton.addEventListener('click', () => {
-  if (viewer.path !== undefined) void exportPdf(viewer.path);
+  const shown = viewer.printed();
+  if (shown) void exportPdf(shown.tab, shown.path);
 });
 
 installLinkHandler(document, (href) => void viewer.followLink(href));
@@ -48,7 +49,11 @@ dark.addEventListener('change', () => viewer.systemThemeChanged());
 async function start(): Promise<void> {
   // Listen first: opening a document can send events at once.
   await appWindow.listen<BackendResult>('diagram-ready', (event) => viewer.onDiagramReady(event.payload));
-  await appWindow.listen<{ path: string }>('document-changed', (event) => viewer.onDocumentChanged(event.payload.path));
+  await appWindow.listen<{ tab: number; path: string }>('document-changed', (event) =>
+    viewer.onDocumentChanged(event.payload.tab, event.payload.path),
+  );
+  // A later launch of the application left a file to open.
+  await appWindow.listen('open-requested', () => void viewer.openRequested());
   await appWindow.onDragDropEvent((event) => {
     if (event.payload.type === 'drop') viewer.openDropped(event.payload.paths);
   });

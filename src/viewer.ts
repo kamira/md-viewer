@@ -1,33 +1,15 @@
-// What the window does: showing documents, moving between them, and keeping
-// the shell in step. Everything outside the page is reached through `Host`.
+// What the window does: its tabs, opening files into them, and keeping the
+// shell in step with the tab on screen. Everything outside the page is reached
+// through `Host`; each document lives in a `Tab`.
 
 import type { InvokeArgs } from '@tauri-apps/api/core';
-import {
-  applyBackendResult,
-  bufferBackendResult,
-  flushBuffered,
-  hooks,
-  redrawFrontendDiagrams,
-  renderFrontendDiagrams,
-  renderMath,
-  type BackendResult,
-  type Theme,
-} from './diagrams';
-import { classifyHref, fileName, History } from './nav';
+import { hooks, type BackendResult, type Theme } from './diagrams';
+import { classifyHref } from './nav';
+import type { PrintedTab } from './print';
+import { Tab, type TabHost } from './tab';
 import { resizableToc, setTocWidth, showEmpty, showToast, type Shell } from './ui/shell';
-import { activeHeadingId, buildToc, jumpHolds, showActiveHeading, type Jump, type TocEntry } from './ui/toc';
 
-/** What `open_document` returns. */
-export interface DocumentPayload {
-  path: string;
-  title: string;
-  html: string;
-  toc: TocEntry[];
-  version: number;
-  frontendDiagrams: number;
-  backendDiagrams: number;
-  wordCount: number;
-}
+export type { DocumentPayload } from './tab';
 
 export type ThemeSetting = 'system' | 'light' | 'dark';
 
@@ -53,20 +35,6 @@ export interface Host {
   now(): Date;
 }
 
-/** Where on a page to be: at a heading, or else at a scroll position. */
-interface Place {
-  fragment?: string;
-  scrollY: number;
-}
-
-/** A document asked for and not shown yet. */
-interface Request {
-  path: string;
-  place: Place;
-  /** `push` adds to the history, `history` moves in it, the others read again. */
-  kind: 'push' | 'history' | 'reload' | 'changed';
-}
-
 const THEMES: ThemeSetting[] = ['system', 'light', 'dark'];
 const THEME_BUTTON: Record<ThemeSetting, [icon: string, name: string]> = {
   system: ['◐', '跟隨系統'],
@@ -74,6 +42,9 @@ const THEME_BUTTON: Record<ThemeSetting, [icon: string, name: string]> = {
   dark: ['☾', '深色'],
 };
 
+const APP = 'md-viewer';
+
+/** Paths are absolute by the time they get here; Windows ignores case and takes either slash. */
 const comparable = (path: string) => path.replace(/\\/g, '/').toLowerCase();
 
 const isMarkdown = (path: string) => /\.(md|markdown)$/i.test(path);
@@ -87,43 +58,40 @@ function decoded(fragment: string): string {
 }
 
 export class Viewer {
-  private history = new History();
-  /** The history position of the page on screen. */
-  private shownAt = -1;
-  private doc?: DocumentPayload;
-  private request?: Request;
-  /** Only the newest request may change the page. */
-  private latest = 0;
-  /** The page on screen changed while another one was loading. */
-  private stale = false;
-  /** A load was given up on, which the backend may still have carried out. */
-  private overtaken = false;
-  /** Where to be while the page is still growing, and where that put us. */
-  private settling?: { place: Place; at: number };
-  /** The heading last jumped to, until the reader scrolls. */
-  private jump?: Jump;
+  /** In the order of the tab row. */
+  readonly tabs: Tab[] = [];
+  /** The tab on screen. */
+  current?: Tab;
+  private nextId = 1;
   private theme: ThemeSetting = 'system';
   private printing = false;
+  private tabHost: TabHost;
 
   constructor(
     private shell: Shell,
     private host: Host,
   ) {
-    shell.back.addEventListener('click', () => void this.back());
-    shell.forward.addEventListener('click', () => void this.forward());
+    shell.back.addEventListener('click', () => this.back());
+    shell.forward.addEventListener('click', () => this.forward());
     shell.openButton.addEventListener('click', () => void this.pickAndOpen());
     shell.tocButton.addEventListener('click', () => this.toggleToc());
     shell.themeButton.addEventListener('click', () => this.cycleTheme());
-    shell.content.addEventListener('scroll', () => this.highlightHeading(), { passive: true });
     resizableToc(shell, (tocWidth) => this.save({ tocWidth }));
-    // Diagrams change state on their own schedule.
-    new MutationObserver(() => {
-      this.showDiagramCount();
-      this.settle();
-    }).observe(shell.document, { subtree: true, childList: true, attributeFilter: ['data-state'] });
-    hooks.onConsent = (always) => void this.allowTikz(always);
+    hooks.onConsent = (root, always) => void this.tabs.find((t) => t.page === root)?.allowTikz(always);
     hooks.onOpenSettings = () => void this.attempt(this.host.invoke('open_settings_file'));
+    this.tabHost = {
+      invoke: (command, args) => this.host.invoke(command, args),
+      isCurrent: (tab) => tab === this.current,
+      changed: (tab) => {
+        if (tab === this.current) this.showCurrent();
+      },
+      theme: () => this.resolvedTheme(),
+      now: () => this.host.now(),
+      toast: (message) => this.toast(message),
+      failed: (tab) => this.close(tab),
+    };
     this.showTheme();
+    this.showCurrent();
   }
 
   async start(): Promise<void> {
@@ -132,246 +100,144 @@ export class Viewer {
     setTocWidth(this.shell, settings.toc_width);
     this.shell.tocPane.hidden = this.shell.divider.hidden = !settings.toc_visible;
     this.showTheme();
-    const path = await this.host.invoke<string | null>('initial_path');
-    if (path) await this.open(path);
-    else if (!this.doc && !this.request) this.showEmpty(settings.recent_files);
+    const opening = this.openRequested();
+    if (this.tabs.length === 0) this.showEmpty(settings.recent_files);
+    await opening;
   }
 
-  /** The file of the page on screen. */
-  get path(): string | undefined {
-    return this.doc?.path;
+  /** Opens the files the backend holds for this window: from the command line, or a later launch. */
+  async openRequested(): Promise<void> {
+    const paths = await this.host.invoke<string[]>('take_open_paths');
+    await Promise.all((paths ?? []).map((path) => this.open(path)));
   }
 
-  // Showing documents.
+  // Tabs.
 
+  /** Shows `path` in its tab, opening one if no tab has it, and then goes to `fragment`. */
   open(path: string, fragment?: string): Promise<void> {
-    // A move through the history still on its way is given up.
-    this.history.goTo(this.shownAt);
-    this.showArrows();
-    return this.load({ path, place: { fragment, scrollY: 0 }, kind: 'push' });
+    const open = this.tabs.find((tab) => comparable(tab.path) === comparable(path));
+    if (open) {
+      this.select(open);
+      if (fragment !== undefined) open.goToFragment(fragment);
+      return Promise.resolve();
+    }
+    const tab: Tab = new Tab(
+      this.nextId++,
+      path,
+      this.tabHost,
+      () => this.select(tab),
+      () => this.close(tab),
+    );
+    this.tabs.push(tab);
+    this.shell.tabRow.append(tab.button);
+    this.shell.tocList.append(tab.toc);
+    this.shell.content.append(tab.scroller);
+    this.select(tab);
+    return tab.open(fragment);
+  }
+
+  select(tab: Tab): void {
+    if (this.current !== tab) {
+      this.current?.hide();
+      this.current = tab;
+      tab.show();
+    }
+    this.showCurrent();
+  }
+
+  /** Closes `tab`, the current one by default; the one to its right, else left, comes to the front. */
+  close(tab: Tab | undefined = this.current): void {
+    if (!tab) return;
+    const index = this.tabs.indexOf(tab);
+    if (index < 0) return;
+    this.tabs.splice(index, 1);
+    tab.dispose();
+    if (this.current === tab) {
+      this.current = undefined;
+      const next = this.tabs[index] ?? this.tabs[index - 1];
+      if (next) this.select(next);
+    }
+    this.showCurrent();
+    if (this.tabs.length === 0) {
+      void this.host.invoke<Settings>('get_settings').then(
+        (s) => this.tabs.length === 0 && this.showEmpty(s.recent_files),
+        () => this.tabs.length === 0 && this.showEmpty([]),
+      );
+    }
+  }
+
+  /** Moves to the next tab, or with -1 the one before, round the row. */
+  cycle(step: 1 | -1): void {
+    if (!this.current || this.tabs.length < 2) return;
+    const index = this.tabs.indexOf(this.current);
+    this.select(this.tabs[(index + step + this.tabs.length) % this.tabs.length]);
+  }
+
+  /** The tab printing and exporting act on. */
+  printed(): PrintedTab | undefined {
+    const tab = this.current;
+    return tab?.doc ? { tab: tab.id, path: tab.doc.path, page: tab.page } : undefined;
   }
 
   reload(): Promise<void> {
-    if (!this.doc) return Promise.resolve();
-    return this.load(this.request ?? { path: this.doc.path, place: { scrollY: 0 }, kind: 'reload' });
+    return this.current?.reload() ?? Promise.resolve();
   }
 
-  back(): Promise<void> {
-    return this.move(() => this.history.back());
+  back(): void {
+    this.current?.back();
   }
 
-  forward(): Promise<void> {
-    return this.move(() => this.history.forward());
-  }
-
-  private move(step: () => ReturnType<History['back']>): Promise<void> {
-    this.noteScroll();
-    const entry = step();
-    this.showArrows();
-    if (!entry) return Promise.resolve();
-    return this.load({ path: entry.path, place: { scrollY: entry.scrollY }, kind: 'history' });
-  }
-
-  onDocumentChanged(path: string): void {
-    const { request, doc } = this;
-    if (request && comparable(path) === comparable(request.path)) {
-      // Read it again: what is on the way may be the old content.
-      void this.load(request);
-    } else if (doc && comparable(path) === comparable(doc.path)) {
-      if (request) this.stale = true;
-      else void this.load({ path: doc.path, place: { scrollY: 0 }, kind: 'changed' });
-    }
-  }
-
-  private async load(request: Request): Promise<void> {
-    const id = ++this.latest;
-    if (this.request) this.overtaken = true;
-    this.request = request;
-    let payload: DocumentPayload;
-    try {
-      payload = await this.host.invoke<DocumentPayload>('open_document', { path: request.path });
-    } catch (error) {
-      if (id === this.latest) this.failed(request, error);
-      return;
-    }
-    if (id !== this.latest || (this.doc && payload.version < this.doc.version)) return;
-    this.request = undefined;
-    this.stale = this.overtaken = false;
-    await this.render(payload, request);
-  }
-
-  private failed(request: Request, error: unknown): void {
-    this.request = undefined;
-    if (request.kind === 'history') this.history.goTo(this.shownAt);
-    this.showArrows();
-    this.toast(String(error));
-    if (!this.doc) {
-      void this.host.invoke<Settings>('get_settings').then((s) => this.showEmpty(s.recent_files));
-    } else if (this.stale || this.overtaken) {
-      // Also puts the backend back on the page that is on screen.
-      const kind = this.stale ? 'changed' : 'reload';
-      this.stale = this.overtaken = false;
-      void this.load({ path: this.doc.path, place: { scrollY: 0 }, kind });
-    }
-  }
-
-  private async render(payload: DocumentPayload, request: Request): Promise<void> {
-    const reading = request.kind === 'reload' || request.kind === 'changed';
-    // Read now, not when asked: the user may have scrolled while it loaded.
-    const place = reading ? { scrollY: this.shell.content.scrollTop } : request.place;
-    if (request.kind === 'push') {
-      this.noteScroll();
-      this.history.push({ path: payload.path, fragment: place.fragment, scrollY: place.scrollY });
-    }
-    this.shownAt = this.history.position;
-    this.doc = payload;
-    this.shell.printButton.disabled = this.shell.exportButton.disabled = false;
-
-    const { document: page, empty } = this.shell;
-    empty.hidden = true;
-    page.innerHTML = payload.html; // Sanitized by the backend.
-    const drawings = renderFrontendDiagrams(page, this.resolvedTheme());
-    const math = renderMath(page);
-    flushBuffered(page, payload.version);
-
-    buildToc(this.shell.tocList, payload.toc, (id) => this.scrollToHeading(id));
-    const folder = payload.path.slice(0, -fileName(payload.path).length).replace(/(?<!:)[\\/]$/, '');
-    this.host.setTitle(`${payload.title} — ${folder}`);
-    this.shell.statusWords.textContent = `${payload.wordCount.toLocaleString()} 字`;
-    if (request.kind === 'changed') {
-      const time = this.host.now().toTimeString().slice(0, 5);
-      this.shell.statusRefresh.textContent = `已於 ${time} 自動重新整理`;
-    } else if (!reading) {
-      this.shell.statusRefresh.textContent = '';
-    }
-    this.showDiagramCount();
-    this.showArrows();
-    this.goToPlace(place);
-    this.highlightHeading();
-
-    await this.attempt(Promise.all([drawings, math]));
-    if (this.doc === payload) this.settle();
-  }
-
-  // The place on the page.
-
-  private noteScroll(): void {
-    // Otherwise the history already points away from the page on screen.
-    if (this.history.position === this.shownAt) this.history.updateScroll(this.shell.content.scrollTop);
-  }
-
-  private heading(id: string): Element | undefined {
-    // Only in the document: raw HTML may repeat any id.
-    return [...this.shell.document.querySelectorAll('[id]')].find((el) => el.id === id);
-  }
-
-  private scrollToHeading(id: string): void {
-    this.settling = undefined;
-    const heading = this.heading(id);
-    heading?.scrollIntoView?.();
-    this.noteJump(id, heading);
-    this.highlightHeading();
-  }
-
-  private goToPlace(place: Place): void {
-    const { content } = this.shell;
-    const heading = place.fragment === undefined ? undefined : this.heading(place.fragment);
-    if (heading) heading.scrollIntoView?.();
-    else content.scrollTop = place.scrollY;
-    this.noteJump(place.fragment, heading);
-    this.settling = { place, at: content.scrollTop };
-  }
-
-  private noteJump(id: string | undefined, heading: Element | undefined): void {
-    const { content } = this.shell;
-    this.jump =
-      id !== undefined && heading
-        ? { id, offset: heading.getBoundingClientRect().top - content.getBoundingClientRect().top }
-        : undefined;
-  }
-
-  /** Goes to the place again as diagrams arrive, until the reader scrolls. */
-  private settle(): void {
-    if (!this.settling) return;
-    if (this.shell.content.scrollTop !== this.settling.at) this.settling = undefined;
-    else this.goToPlace(this.settling.place);
-  }
-
-  private highlightHeading(): void {
-    const { content, tocList } = this.shell;
-    const base = content.getBoundingClientRect().top - content.scrollTop;
-    const headings = (this.doc?.toc ?? []).flatMap(({ id }) => {
-      const el = this.heading(id);
-      return el ? [{ id, top: el.getBoundingClientRect().top - base }] : [];
-    });
-    // Once the reader scrolls, the jump is over, even if they come back to the same place.
-    if (this.jump && !jumpHolds(headings, content.scrollTop, this.jump)) this.jump = undefined;
-    showActiveHeading(tocList, activeHeadingId(headings, content.scrollTop, this.jump));
+  forward(): void {
+    this.current?.forward();
   }
 
   // Events from the backend.
 
   onDiagramReady(msg: BackendResult): void {
-    const version = this.doc?.version ?? 0;
-    // It can arrive before the `open_document` that asked for it returns.
-    if (msg.version > version) bufferBackendResult(msg);
-    else applyBackendResult(this.shell.document, version, msg);
+    this.tabs.find((tab) => tab.id === msg.tab)?.onDiagramReady(msg);
   }
 
-  private async allowTikz(always: boolean): Promise<void> {
-    if (!this.doc) return;
-    const { path, version } = this.doc;
-    try {
-      await this.host.invoke('allow_tikz', { path, version, always });
-    } catch (error) {
-      const waiting = this.shell.document.querySelectorAll<HTMLElement>(
-        '.diagram[data-lang="tikz"][data-state="pending"][data-consent="allowed"]',
-      );
-      for (const el of waiting) {
-        const failed = { type: 'failed', message: String(error) } as const;
-        // Does nothing if another page is shown by now.
-        applyBackendResult(this.shell.document, this.doc?.version ?? 0, { version, id: el.dataset.id ?? '', error: failed });
-      }
-    }
+  onDocumentChanged(tab: number, path: string): void {
+    const shown = this.tabs.find((t) => t.id === tab);
+    if (shown && comparable(shown.path) === comparable(path)) shown.onDocumentChanged();
   }
 
   // Links and files.
 
   async followLink(href: string): Promise<void> {
+    const tab = this.current;
     const kind = classifyHref(href);
-    if (kind === 'fragment') return this.scrollToHeading(decoded(href.slice(1)));
+    if (kind === 'fragment') return tab?.jumpTo(decoded(href.slice(1)));
     if (kind === 'external') return this.attempt(this.host.openUrl(href.startsWith('//') ? `https:${href}` : href));
-    const from = this.doc;
-    if (!from) return;
+    const from = tab?.doc;
+    if (!tab || !from) return;
     let target: LinkTarget;
     try {
-      target = await this.host.invoke<LinkTarget>('resolve_link', { from: from.path, href });
+      target = await this.host.invoke<LinkTarget>('resolve_link', { tab: tab.id, from: from.path, href });
     } catch (error) {
       return this.toast(String(error));
     }
-    // The page changed meanwhile: the click is out of date.
-    if (this.doc !== from) return;
+    // The tab closed or read its document again meanwhile: the click is out of date.
+    if (tab.doc !== from || !this.tabs.includes(tab)) return;
     if (target.type === 'markdown') await this.open(target.path, target.fragment ?? undefined);
     else if (target.type === 'missing') this.toast(`找不到 ${target.path}`);
-    else await this.attempt(this.openFile(target.path));
+    else await this.attempt(this.openFile(tab, target.path));
   }
 
-  private async openFile(path: string): Promise<void> {
+  private async openFile(tab: Tab, path: string): Promise<void> {
     // The backend decides: open it, or only show where it is.
-    const done = await this.host.invoke<'opened' | 'revealed'>('open_file', { path });
-    if (done === 'revealed') this.shell.statusRefresh.textContent = `已在資料夾中顯示：${fileName(path)}`;
+    const done = await this.host.invoke<'opened' | 'revealed'>('open_file', { tab: tab.id, path });
+    if (done === 'revealed') tab.revealed(path);
   }
 
   async pickAndOpen(): Promise<void> {
-    await this.attempt(
-      this.host.pickFile().then((path) => (path ? this.open(path) : undefined)),
-    );
+    await this.attempt(this.host.pickFile().then((path) => (path ? this.open(path) : undefined)));
   }
 
   openDropped(paths: string[]): void {
-    const path = paths.find(isMarkdown);
-    if (path) void this.open(path);
-    else if (paths.length) this.toast('只能開啟 .md 或 .markdown 檔案');
+    const markdown = paths.filter(isMarkdown);
+    for (const path of markdown) void this.open(path);
+    if (!markdown.length && paths.length) this.toast('只能開啟 .md 或 .markdown 檔案');
   }
 
   // Input.
@@ -387,9 +253,11 @@ export class Viewer {
     // Through the buttons: the webview's own print would not wait for diagrams.
     else if (ctrl && !event.shiftKey && key === 'p') action = () => this.shell.printButton.click();
     else if (ctrl && event.shiftKey && key === 'e') action = () => this.shell.exportButton.click();
+    else if (ctrl && !event.shiftKey && key === 'w') action = () => this.close();
+    else if (ctrl && key === 'tab') action = () => this.cycle(event.shiftKey ? -1 : 1);
     else return;
     event.preventDefault();
-    if (!event.repeat) void action();
+    if (!event.repeat || key === 'tab') void action();
   }
 
   /** The side buttons of a mouse: 3 goes back, 4 forward. */
@@ -397,7 +265,10 @@ export class Viewer {
     if (event.button !== 3 && event.button !== 4) return;
     // Also stops the webview's own history.
     event.preventDefault();
-    if (event.type === 'mouseup') void (event.button === 3 ? this.back() : this.forward());
+    if (event.type === 'mouseup') {
+      if (event.button === 3) this.back();
+      else this.forward();
+    }
   }
 
   // Theme and contents.
@@ -433,12 +304,11 @@ export class Viewer {
     this.changeTheme(() => (this.printing = on));
   }
 
+  /** Only the tab on screen is drawn again now; the others when they are shown. */
   private changeTheme(change: () => void): void {
-    const before = document.documentElement.dataset.theme;
     change();
     this.showTheme();
-    const now = this.resolvedTheme();
-    if (now !== before) void this.attempt(redrawFrontendDiagrams(this.shell.document, now));
+    this.current?.redraw();
   }
 
   private toggleToc(): void {
@@ -447,20 +317,20 @@ export class Viewer {
     this.save({ tocVisible });
   }
 
-  // The status bar and notices.
+  // The shell, following the tab on screen.
 
-  private showDiagramCount(): void {
-    const total = this.doc ? this.doc.frontendDiagrams + this.doc.backendDiagrams : 0;
-    // Finished: drawn, failed or skipped. Waiting for consent is not.
-    const unfinished = this.shell.document.querySelectorAll(
-      '.diagram[data-state="pending"], .diagram[data-state="consent"]',
-    ).length;
-    this.shell.statusDiagrams.textContent = total ? `圖表 ${Math.max(0, total - unfinished)}/${total} 完成` : '';
-  }
-
-  private showArrows(): void {
-    this.shell.back.disabled = !this.history.canBack();
-    this.shell.forward.disabled = !this.history.canForward();
+  private showCurrent(): void {
+    const tab = this.current;
+    const { shell } = this;
+    shell.tabRow.hidden = this.tabs.length === 0;
+    if (tab) shell.empty.hidden = true;
+    this.host.setTitle(tab ? `${tab.title} — ${APP}` : APP);
+    shell.back.disabled = !tab?.canBack();
+    shell.forward.disabled = !tab?.canForward();
+    shell.printButton.disabled = shell.exportButton.disabled = !tab?.doc;
+    shell.statusRefresh.textContent = tab?.status.refresh ?? '';
+    shell.statusDiagrams.textContent = tab?.status.diagrams ?? '';
+    shell.statusWords.textContent = tab?.status.words ?? '';
   }
 
   private showEmpty(recent: string[]): void {

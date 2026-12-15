@@ -80,7 +80,10 @@ const DOC = 'D:\\我的 文件\\architecture.md';
 const OUT = 'D:\\我的 文件\\architecture.pdf';
 
 let shell: Shell;
+/** The page of the tab on screen. */
+let doc: HTMLElement;
 let path: string | undefined;
+let tab: number;
 let log: unknown[];
 let backend: (command: string) => Promise<unknown>;
 
@@ -88,7 +91,10 @@ beforeEach(() => {
   const root = document.createElement('div');
   document.body.replaceChildren(root);
   shell = createShell(root);
+  doc = document.createElement('article');
+  shell.content.append(doc);
   path = DOC;
+  tab = 1;
   log = [];
   // The backend asks for the file and answers with the one it wrote.
   backend = async (command) => (command === 'export_pdf' ? OUT : undefined);
@@ -98,7 +104,7 @@ beforeEach(() => {
   };
   initPrinting({
     shell,
-    currentPath: () => path,
+    current: () => (path === undefined ? undefined : { tab, path, page: doc }),
     setPrinting: (on) => log.push(on ? 'light' : 'restore'),
     invoke: (command, args) => {
       log.push(args === undefined ? command : [command, args]);
@@ -119,7 +125,7 @@ const press = (text: string) =>
 
 describe('printDocument', () => {
   it('prints in the light theme and then puts the theme back', async () => {
-    shell.document.innerHTML = box('done');
+    doc.innerHTML = box('done');
     await printDocument();
     expect(log).toEqual(['light', 'window.print', 'restore']);
     expect(dialog()).toBeNull();
@@ -136,10 +142,10 @@ describe('printDocument', () => {
   });
 
   it('says how many diagrams it waits for, and prints when they are done', async () => {
-    shell.document.innerHTML = box('pending') + box('pending');
+    doc.innerHTML = box('pending') + box('pending');
     const printing = printDocument();
     expect(dialog()?.textContent).toContain('等待 2 張圖表完成…');
-    const [first, second] = shell.document.children;
+    const [first, second] = doc.children;
     finish(first);
     await settle();
     expect(dialog()?.textContent).toContain('等待 1 張圖表完成…');
@@ -150,7 +156,7 @@ describe('printDocument', () => {
   });
 
   it('prints at once when told not to wait', async () => {
-    shell.document.innerHTML = box('pending');
+    doc.innerHTML = box('pending');
     const printing = printDocument();
     press('不等了，直接輸出');
     await printing;
@@ -159,7 +165,7 @@ describe('printDocument', () => {
   });
 
   it('prints nothing when cancelled', async () => {
-    shell.document.innerHTML = box('pending');
+    doc.innerHTML = box('pending');
     const printing = printDocument();
     press('取消');
     await printing;
@@ -168,7 +174,7 @@ describe('printDocument', () => {
   });
 
   it('is cancelled by Escape', async () => {
-    shell.document.innerHTML = box('pending');
+    doc.innerHTML = box('pending');
     const printing = printDocument();
     dialog()!.dispatchEvent(new Event('cancel', { cancelable: true }));
     await printing;
@@ -182,10 +188,10 @@ describe('printDocument', () => {
   });
 
   it('ignores a second request while one is under way', async () => {
-    shell.document.innerHTML = box('pending');
+    doc.innerHTML = box('pending');
     const printing = printDocument();
     await printDocument();
-    await exportPdf(DOC);
+    await exportPdf(1, DOC);
     expect(document.querySelectorAll('.print-wait')).toHaveLength(1);
     press('取消');
     await printing;
@@ -195,23 +201,23 @@ describe('printDocument', () => {
 
 describe('exportPdf', () => {
   it('leaves the choice of file to the backend and names what it wrote', async () => {
-    await exportPdf(DOC);
+    await exportPdf(1, DOC);
     // No path goes from the page.
-    expect(log).toEqual(['light', 'export_pdf', 'restore']);
+    expect(log).toEqual(['light', ['export_pdf', { tab: 1 }], 'restore']);
     expect(shell.toast.hidden).toBe(false);
     expect(shell.toast.textContent).toContain('已匯出 architecture.pdf');
   });
 
   it('says nothing when no file is chosen', async () => {
     backend = async () => null;
-    await exportPdf(DOC);
-    expect(log).toEqual(['light', 'export_pdf', 'restore']);
+    await exportPdf(1, DOC);
+    expect(log).toEqual(['light', ['export_pdf', { tab: 1 }], 'restore']);
     expect(shell.toast.hidden).toBe(true);
   });
 
   it('waits for the diagrams first, and can be cancelled then', async () => {
-    shell.document.innerHTML = box('pending');
-    const exporting = exportPdf(DOC);
+    doc.innerHTML = box('pending');
+    const exporting = exportPdf(1, DOC);
     await settle();
     expect(dialog()?.textContent).toContain('等待 1 張圖表完成…');
     press('取消');
@@ -220,20 +226,20 @@ describe('exportPdf', () => {
   });
 
   it('opens or shows the exported file from the notice', async () => {
-    await exportPdf(DOC);
+    await exportPdf(1, DOC);
     log = [];
     press('開啟');
     press('顯示於資料夾');
     await settle();
     expect(log).toEqual([
-      ['open_file', { path: OUT }],
+      ['open_file', { tab: 1, path: OUT }],
       ['reveal', OUT],
     ]);
   });
 
   it('takes the notice away after 5 seconds', async () => {
     vi.useFakeTimers();
-    await exportPdf(DOC);
+    await exportPdf(1, DOC);
     vi.advanceTimersByTime(4999);
     expect(shell.toast.hidden).toBe(false);
     vi.advanceTimersByTime(1);
@@ -242,24 +248,35 @@ describe('exportPdf', () => {
 
   it('reports a failed export and puts the theme back', async () => {
     backend = async () => Promise.reject('PDF 匯出失敗');
-    await exportPdf(DOC);
+    await exportPdf(1, DOC);
     expect(shell.toast.textContent).toBe('PDF 匯出失敗');
     expect(log[log.length - 1]).toBe('restore');
   });
 
   it('falls back to the print dialog where the backend cannot export', async () => {
     backend = async () => Promise.reject('unsupported');
-    await exportPdf(DOC);
-    expect(log).toEqual(['light', 'export_pdf', 'window.print', 'restore']);
+    await exportPdf(1, DOC);
+    expect(log).toEqual(['light', ['export_pdf', { tab: 1 }], 'window.print', 'restore']);
     expect(shell.toast.hidden).toBe(true);
   });
 
+  it('does not export when another tab is shown meanwhile, even of the same file', async () => {
+    doc.innerHTML = box('pending');
+    const exporting = exportPdf(1, DOC);
+    await settle();
+    tab = 2;
+    finish(doc.firstElementChild!);
+    await exporting;
+    expect(log).toEqual(['light', 'restore']);
+    expect(shell.toast.textContent).toBe('畫面上的文件已變更，未匯出 PDF');
+  });
+
   it('does not export another document than the one asked about', async () => {
-    shell.document.innerHTML = box('pending');
-    const exporting = exportPdf(DOC);
+    doc.innerHTML = box('pending');
+    const exporting = exportPdf(1, DOC);
     await settle();
     path = 'D:\\d\\other.md';
-    finish(shell.document.firstElementChild!);
+    finish(doc.firstElementChild!);
     await exporting;
     expect(log).toEqual(['light', 'restore']);
     expect(shell.toast.textContent).toBe('畫面上的文件已變更，未匯出 PDF');

@@ -16,8 +16,10 @@
   /* Printing does not scroll. */
   :root, :root body { height: auto; overflow: visible; }
   :root .app, :root .app > .panes, :root .app .content { display: block; height: auto; overflow: visible; }
+  /* Only the tab on screen: the others are hidden. */
+  :root .app .content > .page { position: static; overflow: visible; }
 
-  :root .app > .toolbar, :root .app .toc, :root .app .divider, :root .app > .status,
+  :root .app > .toolbar, :root .app > .tabs, :root .app .toc, :root .app .divider, :root .app > .status,
   :root .app > .toast, :root .app > .print-wait, :root .app .empty { display: none !important; }
 
   :root .app .markdown-body { width: 100%; max-width: none; margin: 0; padding: 0; }

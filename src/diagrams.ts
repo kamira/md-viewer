@@ -16,6 +16,8 @@ export type DiagramError =
 
 /** The payload of the `diagram-ready` event. */
 export interface BackendResult {
+  /** The tab the backend drew it for. */
+  tab?: number;
   version: number;
   id: string;
   svg?: string | null;
@@ -24,8 +26,8 @@ export interface BackendResult {
 
 /** What the boxes ask of the application. */
 export const hooks: {
-  /** The user let TikZ run, once or from now on. */
-  onConsent?: (always: boolean) => void;
+  /** The user let the TikZ of the page in `root` run, once or from now on. */
+  onConsent?: (root: HTMLElement, always: boolean) => void;
   /** The user asked for the settings file. */
   onOpenSettings?: () => void;
 } = {};
@@ -134,7 +136,7 @@ function answerConsent(root: HTMLElement, answer: 'allowed' | 'declined', always
     if (answer === 'allowed') setPending(el);
     else showSkipped(el);
   }
-  if (answer === 'allowed') hooks.onConsent?.(always);
+  if (answer === 'allowed') hooks.onConsent?.(root, always);
 }
 
 function askConsent(root: HTMLElement, el: HTMLElement): void {
@@ -237,20 +239,20 @@ export function applyBackendResult(root: HTMLElement, currentVersion: number, ms
   return targets.length > 0;
 }
 
-let early: BackendResult[] = [];
-
-/** Keeps a result whose page is not shown yet; see `flushBuffered`. */
-export function bufferBackendResult(msg: BackendResult): void {
-  early.push(msg);
+/** Keeps a result whose page is not shown yet in its tab's `buffer`; see `flushBuffered`. */
+export function bufferBackendResult(buffer: BackendResult[], msg: BackendResult): void {
+  buffer.push(msg);
 }
 
 /**
  * Call once the page of `currentVersion` is in `root`: applies the results held
- * for it, keeps the newer ones and drops the older ones.
+ * for it in `buffer`, keeps the newer ones and drops the older ones. Each tab
+ * has its own buffer, so one tab's page never drops another's results.
  */
-export function flushBuffered(root: HTMLElement, currentVersion: number): void {
-  const due = early.filter((msg) => msg.version === currentVersion);
-  early = early.filter((msg) => msg.version > currentVersion);
+export function flushBuffered(root: HTMLElement, currentVersion: number, buffer: BackendResult[]): void {
+  const due = buffer.filter((msg) => msg.version === currentVersion);
+  const kept = buffer.filter((msg) => msg.version > currentVersion);
+  buffer.splice(0, Infinity, ...kept);
   for (const msg of due) applyBackendResult(root, currentVersion, msg);
 }
 

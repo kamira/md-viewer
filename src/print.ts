@@ -6,11 +6,19 @@ import { fileName } from './nav';
 import './styles/print.css';
 import { showToast, type Shell } from './ui/shell';
 
+/** The tab on screen: the only one printed or exported. */
+export interface PrintedTab {
+  tab: number;
+  path: string;
+  /** Its rendered page. */
+  page: HTMLElement;
+}
+
 /** Everything outside the page that printing needs. */
 export interface PrintHost {
   shell: Shell;
-  /** The document on screen. */
-  currentPath(): string | undefined;
+  /** The tab on screen, if it shows a document. */
+  current(): PrintedTab | undefined;
   /** Shows the page light, redrawing what needs it, or as it was. */
   setPrinting(on: boolean): void;
   invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
@@ -52,10 +60,10 @@ export function waitForDiagrams(root: HTMLElement, onProgress: (n: number) => vo
   });
 }
 
-/** Waits for the diagrams behind a dialog; false if the user cancelled. */
-async function diagramsReady(): Promise<boolean> {
+/** Waits for the diagrams of `page` behind a dialog; false if the user cancelled. */
+async function diagramsReady(page: HTMLElement): Promise<boolean> {
   const { shell } = host;
-  if (pendingCount(shell.document) === 0) return true;
+  if (pendingCount(page) === 0) return true;
 
   const abort = new AbortController();
   let cancelled = false;
@@ -84,7 +92,7 @@ async function diagramsReady(): Promise<boolean> {
   else dialog.open = true;
 
   try {
-    await waitForDiagrams(shell.document, (n) => (message.textContent = `等待 ${n} 張圖表完成…`), abort.signal);
+    await waitForDiagrams(page, (n) => (message.textContent = `等待 ${n} 張圖表完成…`), abort.signal);
   } catch (error) {
     if (!abort.signal.aborted) throw error;
   } finally {
@@ -101,11 +109,11 @@ function systemPrint(): Promise<void> {
   });
 }
 
-/** Runs `output` on the light page, once the diagrams are ready. */
-async function asPrinted(output: () => Promise<void>): Promise<void> {
+/** Runs `output` on the light page, once the diagrams of `page` are ready. */
+async function asPrinted(page: HTMLElement, output: () => Promise<void>): Promise<void> {
   host.setPrinting(true);
   try {
-    if (await diagramsReady()) await output();
+    if (await diagramsReady(page)) await output();
   } finally {
     host.setPrinting(false);
   }
@@ -124,34 +132,40 @@ async function exclusively(job: () => Promise<void>): Promise<void> {
   }
 }
 
+/** Prints the tab on screen. */
 export async function printDocument(): Promise<void> {
-  if (host.currentPath() === undefined) return;
-  await exclusively(() => asPrinted(systemPrint));
+  const shown = host.current();
+  if (shown === undefined) return;
+  await exclusively(() => asPrinted(shown.page, systemPrint));
 }
 
-export async function exportPdf(currentPath: string): Promise<void> {
+/** Exports `tab`, which shows `path`, while it is the one on screen. */
+export async function exportPdf(tab: number, path: string): Promise<void> {
+  const shown = host.current();
+  if (shown?.tab !== tab) return;
   await exclusively(() =>
-    asPrinted(async () => {
+    asPrinted(shown.page, async () => {
       // The keyboard and the file watcher work behind the dialog.
-      if (host.currentPath() !== currentPath) throw '畫面上的文件已變更，未匯出 PDF';
+      const now = host.current();
+      if (now?.tab !== tab || now.path !== path) throw '畫面上的文件已變更，未匯出 PDF';
       let written: unknown;
       try {
         // The backend asks for the file: the page does not get to name one.
-        written = await host.invoke('export_pdf');
+        written = await host.invoke('export_pdf', { tab });
       } catch (error) {
         if (error !== 'unsupported') throw error;
         return systemPrint();
       }
-      if (typeof written === 'string') exported(written);
+      if (typeof written === 'string') exported(tab, written);
     }),
   );
 }
 
-function exported(path: string): void {
+function exported(tab: number, path: string): void {
   const attempt = (work: Promise<unknown>) => void work.catch((error) => showToast(host.shell, String(error)));
   showToast(host.shell, `已匯出 ${fileName(path)}`, [
-    // The backend opens it: the page may not open paths itself.
-    ['開啟', () => attempt(host.invoke('open_file', { path }))],
+    // The backend opens it, for the tab that wrote it: the page may not open paths itself.
+    ['開啟', () => attempt(host.invoke('open_file', { tab, path }))],
     ['顯示於資料夾', () => attempt(host.reveal(path))],
   ]);
 }

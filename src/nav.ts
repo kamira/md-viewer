@@ -1,22 +1,26 @@
-// Where links lead, and the pages visited.
+// Where links lead, and the sections visited in a tab.
 
+/** A place in a document: a heading, or else a scroll position. */
 export interface Entry {
-  path: string;
   fragment?: string;
   scrollY: number;
 }
 
+/** The sections visited in one tab, and where in that list the reader is. */
 export class History {
   private entries: Entry[] = [];
   private index = -1;
 
-  get position(): number {
-    return this.index;
-  }
-
   push(entry: Entry): void {
     this.entries.splice(this.index + 1, Infinity, { ...entry });
     this.index = this.entries.length - 1;
+  }
+
+  /** Starts over with `entry` alone, as when a document is opened. */
+  reset(entry: Entry): void {
+    this.entries = [];
+    this.index = -1;
+    this.push(entry);
   }
 
   back(): Entry | undefined {
@@ -35,15 +39,9 @@ export class History {
     return this.index < this.entries.length - 1;
   }
 
-  /** Notes where the reader is in the current page. */
-  updateScroll(y: number): void {
-    const current = this.entries[this.index];
-    if (current) current.scrollY = y;
-  }
-
-  /** Returns to an earlier `position`, after a page could not be shown. */
-  goTo(position: number): void {
-    if (position >= 0 && position < this.entries.length) this.index = position;
+  /** The entry the reader is at, to note where they are now. */
+  current(): Entry | undefined {
+    return this.entries[this.index];
   }
 }
 

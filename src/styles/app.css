@@ -53,6 +53,64 @@ body {
 .toolbar button:hover:enabled { background: var(--hover); }
 .toolbar button:disabled { opacity: 0.4; cursor: default; }
 
+/* One tab per document, under the toolbar; scrolls sideways when they do not fit. */
+.app > .tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px 8px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  user-select: none;
+}
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  max-width: 220px;
+  padding: 3px 4px 3px 10px;
+  margin-bottom: -1px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  color: var(--muted);
+  cursor: default;
+}
+.tab:hover { background: var(--hover); }
+.tab.current {
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--text);
+}
+.tab-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.app .tab-close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  border-radius: 4px;
+}
+.tab-close:hover { background: var(--hover); color: var(--text); }
+.tab-spinner {
+  display: none;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: tab-spin 0.8s linear infinite;
+}
+.tab.loading .tab-spinner { display: block; }
+@keyframes tab-spin { to { transform: rotate(360deg); } }
+
 .app > .panes { flex: 1; display: flex; min-height: 0; }
 
 .app .toc {
@@ -105,7 +163,9 @@ body {
 }
 .divider:hover { background: var(--hover); }
 
-.app .content { flex: 1; min-width: 0; overflow: auto; position: relative; }
+.app .content { flex: 1; min-width: 0; overflow: hidden; position: relative; }
+/* Each tab's page scrolls on its own, so a hidden tab keeps its place. */
+.app .content > .page { position: absolute; inset: 0; overflow: auto; }
 
 .app .empty {
   position: absolute;

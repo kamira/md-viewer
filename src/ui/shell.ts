@@ -1,5 +1,5 @@
-// The window around the document (design 7b): toolbar, contents, status bar,
-// the empty screen and short notices.
+// The window around the documents (design 7b, and v0.2.0's tabs): toolbar,
+// tab row, contents, status bar, the empty screen and short notices.
 
 export interface Shell {
   root: HTMLElement;
@@ -10,13 +10,14 @@ export interface Shell {
   themeButton: HTMLButtonElement;
   printButton: HTMLButtonElement;
   exportButton: HTMLButtonElement;
+  /** One tab per document, under the toolbar. */
+  tabRow: HTMLElement;
   tocPane: HTMLElement;
+  /** Holds each tab's contents list; only the current one is shown. */
   tocList: HTMLElement;
   divider: HTMLElement;
-  /** The part that scrolls. */
+  /** Holds each tab's scrolling page, and the empty screen. */
   content: HTMLElement;
-  /** Holds the rendered page, and nothing of the application's. */
-  document: HTMLElement;
   empty: HTMLElement;
   statusRefresh: HTMLElement;
   statusDiagrams: HTMLElement;
@@ -38,14 +39,14 @@ const MARKUP = `
   <button type="button" data-el="printButton" title="列印 (Ctrl+P)" disabled>列印</button>
   <button type="button" data-el="exportButton" title="匯出 PDF (Ctrl+Shift+E)" disabled>匯出 PDF</button>
 </header>
+<div class="tabs" role="tablist" aria-label="分頁" data-el="tabRow" hidden></div>
 <div class="panes">
   <aside class="toc" data-el="tocPane">
     <div class="toc-title">目錄</div>
-    <nav data-el="tocList"></nav>
+    <div class="toc-lists" data-el="tocList"></div>
   </aside>
   <div class="divider" data-el="divider"></div>
   <main class="content" data-el="content">
-    <article class="markdown-body" data-el="document"></article>
     <div class="empty" data-el="empty" hidden></div>
   </main>
 </div>
