@@ -15,7 +15,7 @@ import {
 } from './diagrams';
 import { classifyHref, fileName, History } from './nav';
 import { resizableToc, setTocWidth, showEmpty, showToast, type Shell } from './ui/shell';
-import { activeHeadingId, buildToc, type TocEntry } from './ui/toc';
+import { activeHeadingId, buildToc, showActiveHeading, type TocEntry } from './ui/toc';
 
 /** What `open_document` returns. */
 export interface DocumentPayload {
@@ -100,6 +100,8 @@ export class Viewer {
   private overtaken = false;
   /** Where to be while the page is still growing, and where that put us. */
   private settling?: { place: Place; at: number };
+  /** The heading last jumped to, and where that left the page. */
+  private jump?: { id: string; scrollTop: number };
   private theme: ThemeSetting = 'system';
   private printing = false;
 
@@ -265,7 +267,9 @@ export class Viewer {
 
   private scrollToHeading(id: string): void {
     this.settling = undefined;
-    this.heading(id)?.scrollIntoView?.();
+    const heading = this.heading(id);
+    heading?.scrollIntoView?.();
+    this.jump = heading ? { id, scrollTop: this.shell.content.scrollTop } : undefined;
     this.highlightHeading();
   }
 
@@ -274,6 +278,7 @@ export class Viewer {
     const heading = place.fragment === undefined ? undefined : this.heading(place.fragment);
     if (heading) heading.scrollIntoView?.();
     else content.scrollTop = place.scrollY;
+    this.jump = heading ? { id: place.fragment!, scrollTop: content.scrollTop } : undefined;
     this.settling = { place, at: content.scrollTop };
   }
 
@@ -291,10 +296,7 @@ export class Viewer {
       const el = this.heading(id);
       return el ? [{ id, top: el.getBoundingClientRect().top - base }] : [];
     });
-    const active = activeHeadingId(headings, content.scrollTop);
-    for (const item of tocList.querySelectorAll<HTMLElement>('.toc-item')) {
-      item.classList.toggle('active', item.dataset.id === active);
-    }
+    showActiveHeading(tocList, activeHeadingId(headings, content.scrollTop, this.jump));
   }
 
   // Events from the backend.
