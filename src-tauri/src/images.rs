@@ -1,20 +1,33 @@
-//! The `mdimg` protocol: a window may load the images its document refers to,
+//! The `mdimg` protocol: a tab may load the images its document refers to,
 //! by their position in that list and in no other way.
 
 use std::path::PathBuf;
 
 use tauri::http::{HeaderValue, Response, StatusCode, header};
 
-/// The start of the image URLs for one version of a document. The version keeps
-/// the webview from showing an image it cached for another one.
-pub fn url_base(version: u64) -> String {
+/// The start of the image URLs for one version of a tab's document. The tab
+/// picks whose list is read; the version keeps the webview from showing an image
+/// it cached for another document.
+pub fn url_base(tab: u64, version: u64) -> String {
     // WebView2 offers custom schemes as `http://{scheme}.localhost`.
     let origin = if cfg!(windows) {
         "http://mdimg.localhost"
     } else {
         "mdimg://localhost"
     };
-    format!("{origin}/{version}/")
+    format!("{origin}/{tab}/{version}/")
+}
+
+/// The tab an image URL path names, and the rest of the path, which keeps its
+/// leading `/`: `/3/1/0` is tab 3, `/1/0`.
+pub fn split_tab(uri_path: &str) -> Option<(u64, &str)> {
+    let rest = uri_path.strip_prefix('/')?;
+    let end = rest.find('/')?;
+    let tab = &rest[..end];
+    if tab.is_empty() || !tab.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((tab.parse().ok()?, &rest[end..]))
 }
 
 /// The entry of `allow` named by `/{index}` or `/{version}/{index}`.
@@ -105,12 +118,21 @@ mod tests {
     }
 
     #[test]
-    fn image_urls_carry_the_version() {
-        let base = url_base(3);
+    fn image_urls_carry_the_tab_and_version() {
+        let base = url_base(2, 3);
         if cfg!(windows) {
-            assert_eq!(base, "http://mdimg.localhost/3/");
+            assert_eq!(base, "http://mdimg.localhost/2/3/");
         } else {
-            assert_eq!(base, "mdimg://localhost/3/");
+            assert_eq!(base, "mdimg://localhost/2/3/");
+        }
+    }
+
+    #[test]
+    fn the_tab_comes_first_in_the_path() {
+        assert_eq!(split_tab("/3/1/0"), Some((3, "/1/0")));
+        assert_eq!(split_tab("/3/0"), Some((3, "/0")));
+        for path in ["", "/", "/3", "//1/0", "/x/1/0", "/+3/1/0", "/-3/1/0", "/3a/0", "/99999999999999999999999/0"] {
+            assert_eq!(split_tab(path), None, "{path:?}");
         }
     }
 

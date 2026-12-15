@@ -5,6 +5,7 @@ use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use percent_encoding::percent_decode_str;
@@ -22,7 +23,7 @@ use crate::render::{DiagramJob, DiagramKind, RenderCtx, TocEntry, render};
 use crate::settings::{self, Settings, Theme};
 use crate::watch::{self, WatchHandle};
 
-/// How many diagrams are drawn at a time, across all windows.
+/// How many diagrams are drawn at a time, across all tabs and windows.
 const WORKERS: usize = 4;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -33,7 +34,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 type Load = dyn Fn() -> Settings + Send + Sync;
 type Save = dyn Fn(&Settings) -> io::Result<()> + Send + Sync;
 
-/// The one way to the settings file, so that two windows cannot interleave
+/// The one way to the settings file, so that two tabs cannot interleave
 /// their load-change-save.
 pub struct SettingsStore {
     load: Box<Load>,
@@ -77,7 +78,7 @@ impl SettingsStore {
     }
 }
 
-/// What a window shows.
+/// What a tab shows.
 pub struct OpenDoc {
     pub version: u64,
     pub path: PathBuf,
@@ -88,31 +89,39 @@ pub struct OpenDoc {
 
 #[derive(Serialize, Clone, Debug)]
 pub struct DiagramReady {
+    pub tab: u64,
     pub version: u64,
     pub id: String,
     pub svg: Option<String>,
     pub error: Option<DiagramError>,
 }
 
+/// A tab: the window's label and the number the window's page gave the tab.
+pub type TabKey = (String, u64);
+
+pub fn key(label: &str, tab: u64) -> TabKey {
+    (label.to_string(), tab)
+}
+
+/// Everything kept for one tab. Each rule that v0.1.0 held per window holds
+/// per tab: nothing here is shared with another tab, even one showing the same
+/// file.
 #[derive(Default)]
-struct WindowState {
-    initial_path: Option<String>,
-    /// The version handed to the newest open.
-    issued: u64,
+struct TabState {
     doc: Option<OpenDoc>,
     /// Documents whose TikZ the user let run once.
     tikz_once: HashSet<PathBuf>,
     /// The files that links of the shown document were resolved to: all that
     /// `open_file` may touch.
     linked: HashSet<PathBuf>,
-    /// The PDF files written for this window, which `open_file` may open too.
+    /// The PDF files written for this tab, which `open_file` may open too.
     exported: HashSet<PathBuf>,
 }
 
-type Windows = Arc<Mutex<HashMap<String, WindowState>>>;
+type Tabs = Arc<Mutex<HashMap<TabKey, TabState>>>;
 
-fn shown_version(windows: &Windows, label: &str) -> Option<u64> {
-    lock(windows).get(label)?.doc.as_ref().map(|d| d.version)
+fn shown_version(tabs: &Tabs, tab: &TabKey) -> Option<u64> {
+    lock(tabs).get(tab)?.doc.as_ref().map(|d| d.version)
 }
 
 fn tikz_sources(jobs: &[DiagramJob]) -> impl Iterator<Item = &str> {
@@ -152,7 +161,13 @@ impl Pool {
 
 pub struct AppState {
     pub settings: SettingsStore,
-    windows: Windows,
+    tabs: Tabs,
+    /// Files a window is to open as tabs: from the command line, or from a
+    /// second launch, until its page asks for them.
+    pending: Mutex<HashMap<String, Vec<String>>>,
+    /// One count for the whole application, so a version names one document
+    /// in one tab.
+    versions: AtomicU64,
     pool: Pool,
 }
 
@@ -160,89 +175,93 @@ impl AppState {
     pub fn new(settings: SettingsStore) -> Self {
         AppState {
             settings,
-            windows: Windows::default(),
+            tabs: Tabs::default(),
+            pending: Mutex::default(),
+            versions: AtomicU64::new(0),
             pool: Pool::new(WORKERS),
         }
     }
 
-    pub fn set_initial_path(&self, label: &str, path: String) {
-        let mut windows = lock(&self.windows);
-        windows.entry(label.into()).or_default().initial_path = Some(path);
+    pub fn queue_paths(&self, label: &str, paths: Vec<String>) {
+        lock(&self.pending)
+            .entry(label.into())
+            .or_default()
+            .extend(paths);
     }
 
-    pub fn initial_path(&self, label: &str) -> Option<String> {
-        lock(&self.windows).get(label)?.initial_path.clone()
+    /// The files the window is to open, each handed out once.
+    pub fn take_paths(&self, label: &str) -> Vec<String> {
+        lock(&self.pending).remove(label).unwrap_or_default()
     }
 
-    /// The version number for a document about to be opened in the window.
-    pub fn begin(&self, label: &str) -> u64 {
-        let mut windows = lock(&self.windows);
-        let window = windows.entry(label.into()).or_default();
-        window.issued += 1;
-        window.issued
+    /// The version number for a document about to be opened in the tab.
+    pub fn begin(&self, tab: &TabKey) -> u64 {
+        lock(&self.tabs).entry(tab.clone()).or_default();
+        self.versions.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    /// Makes `doc` what the window shows, unless an open begun later got there
+    /// Makes `doc` what the tab shows, unless an open begun later got there
     /// first.
-    pub fn commit(&self, label: &str, doc: OpenDoc) -> bool {
-        let mut windows = lock(&self.windows);
-        // No entry means the window was closed meanwhile.
-        let Some(window) = windows.get_mut(label) else {
+    pub fn commit(&self, tab: &TabKey, doc: OpenDoc) -> bool {
+        let mut tabs = lock(&self.tabs);
+        // No entry means the tab was closed meanwhile.
+        let Some(state) = tabs.get_mut(tab) else {
             return false;
         };
-        if window.doc.as_ref().is_some_and(|d| d.version > doc.version) {
+        if state.doc.as_ref().is_some_and(|d| d.version > doc.version) {
             return false;
         }
-        if let Some(shown) = &window.doc {
+        if let Some(shown) = &state.doc {
             if shown.path != doc.path {
-                window.linked.clear();
-                window.tikz_once.clear();
+                state.linked.clear();
+                state.tikz_once.clear();
             } else if !tikz_sources(&shown.jobs).eq(tikz_sources(&doc.jobs)) {
-                window.tikz_once.clear();
+                state.tikz_once.clear();
             }
         }
-        window.doc = Some(doc);
+        state.doc = Some(doc);
         true
     }
 
-    /// Where a link leads. A file link of the shown document is remembered.
-    pub fn resolve_link(&self, label: &str, from: &str, href: &str) -> LinkTarget {
+    /// Where a link leads. A file link of the tab's document is remembered,
+    /// for this tab only.
+    pub fn resolve_link(&self, tab: &TabKey, from: &str, href: &str) -> LinkTarget {
         let target = link_target(from, href);
         if let LinkTarget::Other { path } = &target
-            && let Some(window) = lock(&self.windows).get_mut(label)
-            && window
+            && let Some(state) = lock(&self.tabs).get_mut(tab)
+            && state
                 .doc
                 .as_ref()
                 .is_some_and(|d| d.path == Path::new(from))
         {
-            window.linked.insert(path.into());
+            state.linked.insert(path.into());
         }
         target
     }
 
-    /// Whether a link of the document the window shows led to `path`, or the
-    /// window exported it.
-    pub fn linked(&self, label: &str, path: &Path) -> bool {
-        lock(&self.windows)
-            .get(label)
-            .is_some_and(|w| w.linked.contains(path) || w.exported.contains(path))
+    /// Whether a link of the document the tab shows led to `path`, or the tab
+    /// exported it.
+    pub fn linked(&self, tab: &TabKey, path: &Path) -> bool {
+        lock(&self.tabs)
+            .get(tab)
+            .is_some_and(|t| t.linked.contains(path) || t.exported.contains(path))
     }
 
-    pub fn note_exported(&self, label: &str, path: &Path) {
-        if let Some(window) = lock(&self.windows).get_mut(label) {
-            window.exported.insert(path.into());
+    pub fn note_exported(&self, tab: &TabKey, path: &Path) {
+        if let Some(state) = lock(&self.tabs).get_mut(tab) {
+            state.exported.insert(path.into());
         }
     }
 
-    fn shown_path(&self, label: &str) -> Option<PathBuf> {
-        Some(lock(&self.windows).get(label)?.doc.as_ref()?.path.clone())
+    fn shown_path(&self, tab: &TabKey) -> Option<PathBuf> {
+        Some(lock(&self.tabs).get(tab)?.doc.as_ref()?.path.clone())
     }
 
-    /// Exports the window's document: `ask` gets the folder and the file name to
+    /// Exports the tab's document: `ask` gets the folder and the file name to
     /// offer, and `write` only the file that was chosen there.
     pub async fn export<A, W>(
         &self,
-        label: &str,
+        tab: &TabKey,
         ask: impl FnOnce(PathBuf, String) -> A,
         write: impl FnOnce(PathBuf) -> W,
     ) -> Result<Option<String>, String>
@@ -250,7 +269,7 @@ impl AppState {
         A: Future<Output = Option<PathBuf>>,
         W: Future<Output = Result<(), String>>,
     {
-        let doc = self.shown_path(label).ok_or("尚未開啟文件")?;
+        let doc = self.shown_path(tab).ok_or("尚未開啟文件")?;
         let dir = doc.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut name = doc.file_stem().unwrap_or_default().to_os_string();
         name.push(".pdf");
@@ -258,56 +277,65 @@ impl AppState {
             return Ok(None);
         };
         // The dialog can stay open for long.
-        if self.shown_path(label) != Some(doc) {
+        if self.shown_path(tab) != Some(doc) {
             return Err("畫面上的文件已變更，未匯出 PDF".into());
         }
         check_pdf_path(&path)?;
         write(path.clone()).await?;
-        self.note_exported(label, &path);
+        self.note_exported(tab, &path);
         Ok(Some(path.to_string_lossy().into_owned()))
     }
 
     /// The watched file at `path` was written, replaced or removed.
-    pub fn file_changed(&self, label: &str, path: &Path) {
+    pub fn file_changed(&self, tab: &TabKey, path: &Path) {
         // "Run once" was for the text the user was looking at.
-        if let Some(window) = lock(&self.windows).get_mut(label) {
-            window.tikz_once.remove(path);
+        if let Some(state) = lock(&self.tabs).get_mut(tab) {
+            state.tikz_once.remove(path);
         }
     }
 
+    /// The image file an `mdimg` URL path of the window names: the tab comes
+    /// first in the path, and only that tab's list is read.
     pub fn image(&self, label: &str, uri_path: &str) -> Option<PathBuf> {
-        let windows = lock(&self.windows);
-        let doc = windows.get(label)?.doc.as_ref()?;
-        images::lookup(&doc.images, uri_path).cloned()
+        let (tab, rest) = images::split_tab(uri_path)?;
+        let tabs = lock(&self.tabs);
+        let doc = tabs.get(&key(label, tab))?.doc.as_ref()?;
+        images::lookup(&doc.images, rest).cloned()
     }
 
-    pub fn remove(&self, label: &str) {
-        lock(&self.windows).remove(label);
+    /// Forgets the tab, which also stops watching its file.
+    pub fn close_tab(&self, tab: &TabKey) {
+        lock(&self.tabs).remove(tab);
     }
 
-    /// Whether TeX may run for `doc` in this window.
-    pub fn tikz_allowed(&self, label: &str, settings: &Settings, doc: &Path) -> bool {
+    pub fn remove_window(&self, label: &str) {
+        lock(&self.tabs).retain(|(window, _), _| window != label);
+        lock(&self.pending).remove(label);
+    }
+
+    /// Whether TeX may run for `doc` in this tab.
+    pub fn tikz_allowed(&self, tab: &TabKey, settings: &Settings, doc: &Path) -> bool {
         settings::is_tikz_trusted(settings, doc)
-            || lock(&self.windows)
-                .get(label)
-                .is_some_and(|w| w.tikz_once.contains(doc))
+            || lock(&self.tabs)
+                .get(tab)
+                .is_some_and(|t| t.tikz_once.contains(doc))
     }
 
-    /// Records the user's consent for the window's document and returns what to
+    /// Records the user's consent for the tab's document and returns what to
     /// draw again: its TikZ jobs. `path` and `version` say which document the
     /// user was looking at; the consent is for no other.
     pub fn allow_tikz(
         &self,
-        label: &str,
+        tab: &TabKey,
         path: &Path,
         version: u64,
         always: bool,
     ) -> Result<Vec<DiagramJob>, String> {
         // One lock, so consent goes to the document whose jobs are returned.
         let jobs = {
-            let mut windows = lock(&self.windows);
-            let window = windows.get_mut(label).ok_or("尚未開啟文件")?;
-            let doc = window.doc.as_ref().ok_or("尚未開啟文件")?;
+            let mut tabs = lock(&self.tabs);
+            let state = tabs.get_mut(tab).ok_or("尚未開啟文件")?;
+            let doc = state.doc.as_ref().ok_or("尚未開啟文件")?;
             if doc.version != version || doc.path != path {
                 return Err("畫面上的文件已變更，未執行 TikZ".into());
             }
@@ -318,7 +346,7 @@ impl AppState {
                 .cloned()
                 .collect();
             if !always {
-                window.tikz_once.insert(path.to_path_buf());
+                state.tikz_once.insert(path.to_path_buf());
             }
             jobs
         };
@@ -331,10 +359,10 @@ impl AppState {
     }
 
     /// Draws `jobs` in the background and hands each result to `emit`, skipping
-    /// those the window no longer shows.
+    /// those the tab no longer shows.
     pub fn dispatch(
         &self,
-        label: &str,
+        tab: &TabKey,
         version: u64,
         jobs: Vec<DiagramJob>,
         env: DiagramEnv,
@@ -344,13 +372,14 @@ impl AppState {
         let emit = Arc::new(emit);
         for job in jobs {
             let (env, emit) = (env.clone(), emit.clone());
-            let (windows, label) = (self.windows.clone(), label.to_string());
-            let current = move || shown_version(&windows, &label) == Some(version);
+            let (tabs, tab) = (self.tabs.clone(), tab.clone());
+            let number = tab.1;
+            let current = move || shown_version(&tabs, &tab) == Some(version);
             self.pool.run(move || {
                 if !current() {
                     return;
                 }
-                let ready = draw(version, &job, &env);
+                let ready = draw(number, version, &job, &env);
                 if current() {
                     emit(ready);
                 }
@@ -358,10 +387,10 @@ impl AppState {
         }
     }
 
-    fn diagram_env(&self, label: &str, doc: &Path) -> DiagramEnv {
+    fn diagram_env(&self, tab: &TabKey, doc: &Path) -> DiagramEnv {
         let settings = self.settings.read();
         DiagramEnv {
-            tikz_allowed: self.tikz_allowed(label, &settings, doc),
+            tikz_allowed: self.tikz_allowed(tab, &settings, doc),
             doc_dir: doc.parent().map(Path::to_path_buf).unwrap_or_default(),
             cache: Cache::new(Cache::default_dir()),
             settings,
@@ -369,7 +398,7 @@ impl AppState {
     }
 }
 
-fn draw(version: u64, job: &DiagramJob, env: &DiagramEnv) -> DiagramReady {
+fn draw(tab: u64, version: u64, job: &DiagramJob, env: &DiagramEnv) -> DiagramReady {
     // A panic must not take a worker with it, or leave the frontend waiting.
     let result = catch_unwind(AssertUnwindSafe(|| render_job(job, env))).unwrap_or_else(|_| {
         Err(DiagramError::Failed {
@@ -381,6 +410,7 @@ fn draw(version: u64, job: &DiagramJob, env: &DiagramEnv) -> DiagramReady {
         Err(error) => (None, Some(error)),
     };
     DiagramReady {
+        tab,
         version,
         id: job.id.clone(),
         svg,
@@ -388,12 +418,13 @@ fn draw(version: u64, job: &DiagramJob, env: &DiagramEnv) -> DiagramReady {
     }
 }
 
-/// Draws for one window and sends it, and only it, the results.
-fn send_diagrams(app: &AppHandle, label: &str, version: u64, doc: &Path, jobs: Vec<DiagramJob>) {
+/// Draws for one tab and sends its window, and only it, the results, marked
+/// with the tab.
+fn send_diagrams(app: &AppHandle, tab: &TabKey, version: u64, doc: &Path, jobs: Vec<DiagramJob>) {
     let state = app.state::<AppState>();
-    let env = state.diagram_env(label, doc);
-    let (app, target) = (app.clone(), label.to_string());
-    state.dispatch(label, version, jobs, env, move |ready| {
+    let env = state.diagram_env(tab, doc);
+    let (app, target) = (app.clone(), tab.0.clone());
+    state.dispatch(tab, version, jobs, env, move |ready| {
         // Fails only if the window is gone.
         let _ = app.emit_to(EventTarget::webview_window(&target), "diagram-ready", ready);
     });
@@ -401,6 +432,7 @@ fn send_diagrams(app: &AppHandle, label: &str, version: u64, doc: &Path, jobs: V
 
 #[derive(Serialize, Clone)]
 struct DocumentChanged {
+    tab: u64,
     path: String,
 }
 
@@ -408,25 +440,29 @@ struct DocumentChanged {
 pub async fn open_document(
     window: WebviewWindow,
     state: State<'_, AppState>,
+    tab: u64,
     path: String,
 ) -> Result<DocumentPayload, String> {
     // Not `canonicalize`: its `\\?\` paths confuse the external tools.
     let path = std::path::absolute(&path).map_err(|e| format!("無法讀取此檔案：{e}"))?;
     let shown = path.to_string_lossy().into_owned();
-    let label = window.label().to_string();
-    let version = state.begin(&label);
+    let tab_key = key(window.label(), tab);
+    let version = state.begin(&tab_key);
 
     // Watching starts before reading, so no save falls in between.
     let watcher = {
-        let (window, path) = (window.clone(), shown.clone());
+        let (window, path, tab_key) = (window.clone(), shown.clone(), tab_key.clone());
         watch::watch(PathBuf::from(&shown), move || {
             window
                 .state::<AppState>()
-                .file_changed(window.label(), Path::new(&path));
+                .file_changed(&tab_key, Path::new(&path));
             let _ = window.emit_to(
                 EventTarget::webview_window(window.label()),
                 "document-changed",
-                DocumentChanged { path: path.clone() },
+                DocumentChanged {
+                    tab,
+                    path: path.clone(),
+                },
             );
         })
         // Without a watcher the document can still be read.
@@ -438,7 +474,7 @@ pub async fn open_document(
         let text = read_markdown(&file)?;
         let ctx = RenderCtx {
             doc_dir: file.parent().map(Path::to_path_buf).unwrap_or_default(),
-            image_url_base: images::url_base(version),
+            image_url_base: images::url_base(tab, version),
         };
         Ok::<_, String>((render(&text, &ctx), word_count(&text)))
     })
@@ -462,7 +498,7 @@ pub async fn open_document(
 
     // A superseded open changes nothing; the frontend drops its older version.
     let current = state.commit(
-        &label,
+        &tab_key,
         OpenDoc {
             version,
             path: path.clone(),
@@ -472,30 +508,37 @@ pub async fn open_document(
         },
     );
     if current {
-        send_diagrams(window.app_handle(), &label, version, &path, rendered.jobs);
-        // Neither failure keeps the document from being shown.
+        send_diagrams(window.app_handle(), &tab_key, version, &path, rendered.jobs);
+        // It does not keep the document from being shown.
         if let Err(e) = state.settings.modify(|s| settings::push_recent(s, &shown)) {
             eprintln!("cannot save the recent files: {e}");
         }
-        let _ = window.set_title(&format!("{title} — md-viewer"));
     }
     Ok(payload)
 }
 
-/// Lets the TikZ of the window's document run, once or from now on, and draws it.
+/// Lets the TikZ of the tab's document run, once or from now on, and draws it.
 #[tauri::command]
 pub fn allow_tikz(
     window: WebviewWindow,
     state: State<'_, AppState>,
+    tab: u64,
     path: String,
     version: u64,
     always: bool,
 ) -> Result<(), String> {
-    let label = window.label();
+    let tab = key(window.label(), tab);
     let path = PathBuf::from(path);
-    let jobs = state.allow_tikz(label, &path, version, always)?;
-    send_diagrams(window.app_handle(), label, version, &path, jobs);
+    let jobs = state.allow_tikz(&tab, &path, version, always)?;
+    send_diagrams(window.app_handle(), &tab, version, &path, jobs);
     Ok(())
+}
+
+/// The tab is closed: forget what it showed, its links, consents and exports,
+/// and stop watching its file.
+#[tauri::command]
+pub fn close_tab(window: WebviewWindow, state: State<'_, AppState>, tab: u64) {
+    state.close_tab(&key(window.label(), tab));
 }
 
 #[tauri::command]
@@ -531,10 +574,11 @@ pub fn open_settings_file(state: State<'_, AppState>) -> Result<(), String> {
     tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| format!("無法開啟設定檔：{e}"))
 }
 
-/// The document this window was opened for.
+/// The files this window is to open as tabs: from the command line, and from
+/// later launches. Each is handed out once.
 #[tauri::command]
-pub fn initial_path(window: WebviewWindow, state: State<'_, AppState>) -> Option<String> {
-    state.initial_path(window.label())
+pub fn take_open_paths(window: WebviewWindow, state: State<'_, AppState>) -> Vec<String> {
+    state.take_paths(window.label())
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -570,10 +614,11 @@ pub struct DocumentPayload {
 pub fn resolve_link(
     window: WebviewWindow,
     state: State<'_, AppState>,
+    tab: u64,
     from: String,
     href: String,
 ) -> LinkTarget {
-    state.resolve_link(window.label(), &from, &href)
+    state.resolve_link(&key(window.label(), tab), &from, &href)
 }
 
 /// Opens a file the document links to with its program, or only shows it in its
@@ -583,10 +628,11 @@ pub fn resolve_link(
 pub fn open_file(
     window: WebviewWindow,
     state: State<'_, AppState>,
+    tab: u64,
     path: String,
 ) -> Result<&'static str, String> {
     let path = PathBuf::from(path);
-    if !state.linked(window.label(), &path) {
+    if !state.linked(&key(window.label(), tab), &path) {
         return Err("文件中沒有這個連結".into());
     }
     match files::action_for(&path)? {
@@ -627,13 +673,14 @@ async fn ask_pdf_path(window: &WebviewWindow, dir: PathBuf, name: String) -> Opt
     choice.await.ok().flatten()?.into_path().ok()
 }
 
-/// Writes the window's page to a PDF file that the user chooses, and returns
-/// its path, or nothing if the user chose none. The page names no path, so it
-/// cannot have a file written anywhere else.
+/// Writes the page, which shows only `tab`, to a PDF file that the user
+/// chooses, and returns its path, or nothing if the user chose none. The page
+/// names no path, so it cannot have a file written anywhere else.
 #[tauri::command]
 pub async fn export_pdf(
     window: WebviewWindow,
     state: State<'_, AppState>,
+    tab: u64,
 ) -> Result<Option<String>, String> {
     // Before asking for a file that could not be written.
     if cfg!(not(windows)) {
@@ -642,7 +689,7 @@ pub async fn export_pdf(
     let window = &window;
     state
         .export(
-            window.label(),
+            &key(window.label(), tab),
             |dir, name| ask_pdf_path(window, dir, name),
             |path| async move { pdf::export(window, &path).await },
         )
@@ -735,9 +782,16 @@ mod tests {
         }
     }
 
-    fn open(state: &AppState, label: &str, path: &str, jobs: Vec<DiagramJob>) -> u64 {
-        let version = state.begin(label);
-        assert!(state.commit(label, doc(version, path, jobs, "a.png")));
+    const T1: u64 = 1;
+    const T2: u64 = 2;
+
+    fn tab(n: u64) -> TabKey {
+        key("main", n)
+    }
+
+    fn open(state: &AppState, tab: &TabKey, path: &str, jobs: Vec<DiagramJob>) -> u64 {
+        let version = state.begin(tab);
+        assert!(state.commit(tab, doc(version, path, jobs, "a.png")));
         version
     }
 
@@ -771,103 +825,177 @@ mod tests {
     }
 
     #[test]
-    fn versions_count_up_per_window() {
+    fn versions_are_unique_across_tabs_and_windows() {
         let state = state();
-        assert_eq!(state.begin("main"), 1);
-        assert_eq!(state.begin("main"), 2);
-        assert_eq!(state.begin("doc-1"), 1);
+        assert_eq!(state.begin(&tab(T1)), 1);
+        assert_eq!(state.begin(&tab(T2)), 2);
+        assert_eq!(state.begin(&tab(T1)), 3);
+        assert_eq!(state.begin(&key("other", T1)), 4);
     }
 
     #[test]
     fn a_slow_open_does_not_replace_a_newer_one() {
         let state = state();
-        let slow = state.begin("main");
-        let fast = state.begin("main");
-        assert!(state.commit("main", doc(fast, "new.md", vec![], "new.png")));
-        assert!(!state.commit("main", doc(slow, "old.md", vec![], "old.png")));
-        assert_eq!(state.image("main", "/0"), Some(PathBuf::from("new.png")));
+        let slow = state.begin(&tab(T1));
+        let fast = state.begin(&tab(T1));
+        assert!(state.commit(&tab(T1), doc(fast, "new.md", vec![], "new.png")));
+        assert!(!state.commit(&tab(T1), doc(slow, "old.md", vec![], "old.png")));
+        assert_eq!(
+            state.image("main", &format!("/{T1}/{fast}/0")),
+            Some(PathBuf::from("new.png"))
+        );
     }
 
     #[test]
-    fn a_window_reaches_only_its_own_images() {
+    fn a_tab_reaches_only_its_own_images() {
         let state = state();
-        let v = state.begin("main");
-        state.commit("main", doc(v, "a.md", vec![], "a.png"));
-        assert_eq!(state.image("main", "/1/0"), Some(PathBuf::from("a.png")));
-        assert_eq!(state.image("doc-1", "/0"), None);
-        state.remove("main");
+        let va = state.begin(&tab(T1));
+        state.commit(&tab(T1), doc(va, "a.md", vec![], "a.png"));
+        let vb = state.begin(&tab(T2));
+        state.commit(&tab(T2), doc(vb, "b.md", vec![], "b.png"));
+        assert_eq!(
+            state.image("main", &format!("/1/{va}/0")),
+            Some(PathBuf::from("a.png"))
+        );
+        assert_eq!(
+            state.image("main", &format!("/2/{vb}/0")),
+            Some(PathBuf::from("b.png"))
+        );
+        // Tab 2 asking with tab 1's version still gets only its own list.
+        assert_ne!(
+            state.image("main", &format!("/2/{va}/0")),
+            Some(PathBuf::from("a.png"))
+        );
+        assert_eq!(state.image("other", &format!("/1/{va}/0")), None);
+        assert_eq!(state.image("main", "/3/1/0"), None);
+        // No tab, no image.
         assert_eq!(state.image("main", "/0"), None);
+        assert_eq!(state.image("main", "/x/1/0"), None);
     }
 
     #[test]
-    fn a_closed_window_is_not_brought_back_by_a_late_open() {
+    fn closing_a_tab_drops_its_state() {
         let state = state();
-        let v = state.begin("main");
-        state.remove("main");
-        assert!(!state.commit("main", doc(v, "a.md", vec![], "a.png")));
+        let jobs = vec![job("dg-0", DiagramKind::Tikz, r"\draw (0,0)--(1,1);")];
+        let v1 = open(&state, &tab(T1), "a.md", jobs.clone());
+        let v2 = open(&state, &tab(T2), "a.md", jobs);
+        state
+            .allow_tikz(&tab(T1), Path::new("a.md"), v1, false)
+            .unwrap();
+        state
+            .allow_tikz(&tab(T2), Path::new("a.md"), v2, false)
+            .unwrap();
+        state.note_exported(&tab(T1), Path::new("D:/d/a.pdf"));
+        state.close_tab(&tab(T1));
+        let s = Settings::default();
+        assert_eq!(state.image("main", &format!("/1/{v1}/0")), None);
+        assert!(!state.linked(&tab(T1), Path::new("D:/d/a.pdf")));
+        assert!(!state.tikz_allowed(&tab(T1), &s, Path::new("a.md")));
+        assert!(state.tikz_allowed(&tab(T2), &s, Path::new("a.md")));
+        assert!(state.image("main", &format!("/2/{v2}/0")).is_some());
     }
 
     #[test]
-    fn initial_path_belongs_to_one_window() {
+    fn a_closed_tab_is_not_brought_back_by_a_late_open() {
         let state = state();
-        state.set_initial_path("doc-1", "a.md".into());
-        assert_eq!(state.initial_path("doc-1").as_deref(), Some("a.md"));
-        assert_eq!(state.initial_path("main"), None);
+        let v = state.begin(&tab(T1));
+        state.close_tab(&tab(T1));
+        assert!(!state.commit(&tab(T1), doc(v, "a.md", vec![], "a.png")));
+        assert_eq!(state.image("main", &format!("/1/{v}/0")), None);
     }
 
     #[test]
-    fn allowing_once_covers_one_document_in_one_window() {
+    fn a_closed_window_takes_all_its_tabs() {
+        let state = state();
+        let v1 = open(&state, &tab(T1), "a.md", vec![]);
+        let v2 = open(&state, &tab(T2), "b.md", vec![]);
+        let other = open(&state, &key("other", T1), "c.md", vec![]);
+        state.remove_window("main");
+        assert_eq!(state.image("main", &format!("/1/{v1}/0")), None);
+        assert_eq!(state.image("main", &format!("/2/{v2}/0")), None);
+        assert!(state.image("other", &format!("/1/{other}/0")).is_some());
+    }
+
+    #[test]
+    fn paths_to_open_queue_per_window() {
+        let state = state();
+        state.queue_paths("main", vec!["a.md".into()]);
+        state.queue_paths("main", vec!["b.md".into()]);
+        state.queue_paths("other", vec!["c.md".into()]);
+        assert_eq!(state.take_paths("main"), ["a.md", "b.md"]);
+        assert!(state.take_paths("main").is_empty());
+        assert_eq!(state.take_paths("other"), ["c.md"]);
+    }
+
+    #[test]
+    fn allowing_once_covers_one_document_in_one_tab() {
         let state = state();
         let jobs = vec![
             job("dg-0", DiagramKind::Pikchr, "box"),
             job("dg-1", DiagramKind::Tikz, r"\draw (0,0)--(1,1);"),
         ];
-        let version = open(&state, "main", "a.md", jobs);
+        let version = open(&state, &tab(T1), "a.md", jobs.clone());
+        // The same document in another tab.
+        let other = open(&state, &tab(T2), "a.md", jobs);
         let s = Settings::default();
-        assert!(!state.tikz_allowed("main", &s, Path::new("a.md")));
+        assert!(!state.tikz_allowed(&tab(T1), &s, Path::new("a.md")));
 
         let jobs = state
-            .allow_tikz("main", Path::new("a.md"), version, false)
+            .allow_tikz(&tab(T1), Path::new("a.md"), version, false)
             .unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].id, "dg-1");
 
-        assert!(state.tikz_allowed("main", &s, Path::new("a.md")));
-        assert!(!state.tikz_allowed("main", &s, Path::new("b.md")));
-        assert!(!state.tikz_allowed("doc-1", &s, Path::new("a.md")));
+        assert!(state.tikz_allowed(&tab(T1), &s, Path::new("a.md")));
+        assert!(!state.tikz_allowed(&tab(T1), &s, Path::new("b.md")));
+        assert!(!state.tikz_allowed(&tab(T2), &s, Path::new("a.md")));
+        assert!(!state.tikz_allowed(&key("other", T1), &s, Path::new("a.md")));
         assert!(state.settings.read().tikz_trusted_docs.is_empty());
+
+        // Tab 1's version is not tab 2's consent.
+        assert!(
+            state
+                .allow_tikz(&tab(T2), Path::new("a.md"), version, false)
+                .is_err()
+        );
+        assert!(!state.tikz_allowed(&tab(T2), &s, Path::new("a.md")));
+        assert!(
+            state
+                .allow_tikz(&tab(T2), Path::new("a.md"), other, false)
+                .is_ok()
+        );
     }
 
-    /// A window showing `a.md`, whose TikZ was let run once.
+    /// Tab 1 showing `a.md`, whose TikZ was let run once.
     fn allowed_once() -> (AppState, Vec<DiagramJob>) {
         let state = state();
         let jobs = vec![job("dg-0", DiagramKind::Tikz, r"\draw (0,0)--(1,1);")];
-        let version = open(&state, "main", "a.md", jobs.clone());
+        let version = open(&state, &tab(T1), "a.md", jobs.clone());
         state
-            .allow_tikz("main", Path::new("a.md"), version, false)
+            .allow_tikz(&tab(T1), Path::new("a.md"), version, false)
             .unwrap();
         (state, jobs)
     }
 
     fn still_allowed(state: &AppState) -> bool {
-        state.tikz_allowed("main", &Settings::default(), Path::new("a.md"))
+        state.tikz_allowed(&tab(T1), &Settings::default(), Path::new("a.md"))
     }
 
     #[test]
-    fn allowing_once_ends_when_the_window_shows_another_document() {
+    fn allowing_once_ends_when_the_tab_shows_another_document() {
         let (state, jobs) = allowed_once();
-        open(&state, "main", "b.md", vec![]);
-        open(&state, "main", "a.md", jobs);
+        open(&state, &tab(T1), "b.md", vec![]);
+        open(&state, &tab(T1), "a.md", jobs);
         assert!(!still_allowed(&state));
     }
 
     #[test]
     fn allowing_once_ends_when_the_file_changes_on_disk() {
         let (state, _jobs) = allowed_once();
-        state.file_changed("main", Path::new("b.md"));
-        state.file_changed("doc-1", Path::new("a.md"));
+        state.file_changed(&tab(T1), Path::new("b.md"));
+        state.file_changed(&tab(T2), Path::new("a.md"));
         assert!(still_allowed(&state));
-        state.file_changed("main", Path::new("a.md"));
+        state.file_changed(&tab(T1), Path::new("a.md"));
         assert!(!still_allowed(&state));
     }
 
@@ -875,31 +1003,31 @@ mod tests {
     #[test]
     fn allowing_once_ends_when_a_reload_brings_other_tikz() {
         let (state, jobs) = allowed_once();
-        open(&state, "main", "a.md", jobs);
+        open(&state, &tab(T1), "a.md", jobs);
         assert!(still_allowed(&state), "nothing changed");
 
         let other = job("dg-0", DiagramKind::Tikz, r"\draw (0,0)--(2,2);");
-        open(&state, "main", "a.md", vec![other]);
+        open(&state, &tab(T1), "a.md", vec![other]);
         assert!(!still_allowed(&state));
     }
 
     #[test]
     fn allowing_always_is_saved() {
         let state = state();
-        let version = open(&state, "main", "a.md", vec![]);
+        let version = open(&state, &tab(T1), "a.md", vec![]);
         state
-            .allow_tikz("main", Path::new("a.md"), version, true)
+            .allow_tikz(&tab(T1), Path::new("a.md"), version, true)
             .unwrap();
         let s = state.settings.read();
         assert_eq!(s.tikz_trusted_docs, ["a.md"]);
-        assert!(state.tikz_allowed("doc-1", &s, Path::new("a.md")));
+        assert!(state.tikz_allowed(&tab(T2), &s, Path::new("a.md")));
     }
 
     #[test]
     fn allowing_needs_an_open_document() {
         assert!(
             state()
-                .allow_tikz("main", Path::new("a.md"), 1, false)
+                .allow_tikz(&tab(T1), Path::new("a.md"), 1, false)
                 .is_err()
         );
     }
@@ -908,13 +1036,13 @@ mod tests {
     #[test]
     fn consent_is_only_for_the_document_and_version_on_screen() {
         let state = state();
-        let shown = open(&state, "main", "x.md", vec![]);
-        let now = open(&state, "main", "a.md", vec![]);
+        let shown = open(&state, &tab(T1), "x.md", vec![]);
+        let now = open(&state, &tab(T1), "a.md", vec![]);
         for (path, version) in [("x.md", shown), ("a.md", shown), ("x.md", now)] {
             for always in [false, true] {
                 assert!(
                     state
-                        .allow_tikz("main", Path::new(path), version, always)
+                        .allow_tikz(&tab(T1), Path::new(path), version, always)
                         .is_err(),
                     "{path} {version}"
                 );
@@ -922,12 +1050,12 @@ mod tests {
         }
         let s = state.settings.read();
         assert!(s.tikz_trusted_docs.is_empty());
-        assert!(!state.tikz_allowed("main", &s, Path::new("a.md")));
-        assert!(!state.tikz_allowed("main", &s, Path::new("x.md")));
+        assert!(!state.tikz_allowed(&tab(T1), &s, Path::new("a.md")));
+        assert!(!state.tikz_allowed(&tab(T1), &s, Path::new("x.md")));
     }
 
     #[test]
-    fn only_what_the_shown_document_links_to_may_be_opened() {
+    fn a_link_in_one_tab_does_not_open_what_only_another_tabs_document_links_to() {
         let dir = tempdir().unwrap();
         let file = |name: &str| {
             let path = dir.path().join(name);
@@ -937,37 +1065,38 @@ mod tests {
         let (a, b, x) = (file("a.md"), file("b.md"), file("x.txt"));
         let from = a.to_str().unwrap();
         let state = state();
-        open(&state, "main", from, vec![]);
-        open(&state, "doc-1", b.to_str().unwrap(), vec![]);
-        assert!(!state.linked("main", &x));
+        open(&state, &tab(T1), from, vec![]);
+        open(&state, &tab(T2), b.to_str().unwrap(), vec![]);
+        assert!(!state.linked(&tab(T1), &x));
 
-        // Asked for a document this window does not show.
-        state.resolve_link("doc-1", from, "x.txt");
-        assert!(!state.linked("doc-1", &x));
+        // Asked for a document this tab does not show.
+        state.resolve_link(&tab(T2), from, "x.txt");
+        assert!(!state.linked(&tab(T2), &x));
 
-        let LinkTarget::Other { path } = state.resolve_link("main", from, "x.txt") else {
+        let LinkTarget::Other { path } = state.resolve_link(&tab(T1), from, "x.txt") else {
             panic!("not a file link");
         };
-        assert!(state.linked("main", Path::new(&path)));
-        assert!(!state.linked("doc-1", Path::new(&path)));
+        assert!(state.linked(&tab(T1), Path::new(&path)));
+        assert!(!state.linked(&tab(T2), Path::new(&path)));
+        assert!(!state.linked(&key("other", T1), Path::new(&path)));
 
         // Reading the same document again keeps it; another one does not.
-        open(&state, "main", from, vec![]);
-        assert!(state.linked("main", Path::new(&path)));
-        open(&state, "main", b.to_str().unwrap(), vec![]);
-        assert!(!state.linked("main", Path::new(&path)));
+        open(&state, &tab(T1), from, vec![]);
+        assert!(state.linked(&tab(T1), Path::new(&path)));
+        open(&state, &tab(T1), b.to_str().unwrap(), vec![]);
+        assert!(!state.linked(&tab(T1), Path::new(&path)));
     }
 
     #[test]
     fn an_exported_pdf_may_be_opened_even_after_leaving_the_document() {
         let state = state();
-        open(&state, "main", "a.md", vec![]);
+        open(&state, &tab(T1), "a.md", vec![]);
         let out = Path::new("D:/d/a.pdf");
-        assert!(!state.linked("main", out));
-        state.note_exported("main", out);
-        open(&state, "main", "b.md", vec![]);
-        assert!(state.linked("main", out));
-        assert!(!state.linked("doc-1", out));
+        assert!(!state.linked(&tab(T1), out));
+        state.note_exported(&tab(T1), out);
+        open(&state, &tab(T1), "b.md", vec![]);
+        assert!(state.linked(&tab(T1), out));
+        assert!(!state.linked(&tab(T2), out));
     }
 
     #[test]
@@ -987,11 +1116,16 @@ mod tests {
         outcome: Result<Option<String>, String>,
     }
 
-    /// Runs an export whose dialog answers `answer`.
-    fn export(state: &AppState, answer: Option<&str>, meanwhile: impl FnOnce()) -> Exported {
+    /// Runs an export of `tab` whose dialog answers `answer`.
+    fn export_tab(
+        state: &AppState,
+        tab: &TabKey,
+        answer: Option<&str>,
+        meanwhile: impl FnOnce(),
+    ) -> Exported {
         let (mut offered, mut written) = (None, Vec::new());
         let outcome = tauri::async_runtime::block_on(state.export(
-            "main",
+            tab,
             |dir, name| {
                 offered = Some((dir, name));
                 meanwhile();
@@ -1009,10 +1143,14 @@ mod tests {
         }
     }
 
+    fn export(state: &AppState, answer: Option<&str>, meanwhile: impl FnOnce()) -> Exported {
+        export_tab(state, &tab(T1), answer, meanwhile)
+    }
+
     #[test]
     fn export_offers_the_documents_name_and_writes_the_chosen_file() {
         let state = state();
-        open(&state, "main", "D:/我的 文件/a.b.md", vec![]);
+        open(&state, &tab(T1), "D:/我的 文件/a.b.md", vec![]);
         let done = export(&state, Some("D:/out/c.pdf"), || {});
         assert_eq!(
             done.offered,
@@ -1020,13 +1158,43 @@ mod tests {
         );
         assert_eq!(done.written, [PathBuf::from("D:/out/c.pdf")]);
         assert_eq!(done.outcome, Ok(Some("D:/out/c.pdf".into())));
-        assert!(state.linked("main", Path::new("D:/out/c.pdf")));
+        assert!(state.linked(&tab(T1), Path::new("D:/out/c.pdf")));
+    }
+
+    #[test]
+    fn export_is_of_the_tab_asked_about() {
+        let state = state();
+        open(&state, &tab(T1), "D:/d/a.md", vec![]);
+        open(&state, &tab(T2), "D:/d/b.md", vec![]);
+        // Tab 1 changing or closing behind the dialog is no concern of tab 2's.
+        let done = export_tab(&state, &tab(T2), Some("D:/out/b.pdf"), || {
+            open(&state, &tab(T1), "D:/d/c.md", vec![]);
+            state.close_tab(&tab(T1));
+        });
+        assert_eq!(
+            done.offered,
+            Some((PathBuf::from("D:/d"), "b.pdf".into()))
+        );
+        assert_eq!(done.written, [PathBuf::from("D:/out/b.pdf")]);
+        assert!(state.linked(&tab(T2), Path::new("D:/out/b.pdf")));
+        assert!(!state.linked(&tab(T1), Path::new("D:/out/b.pdf")));
+
+        // Its own document changing does stop it.
+        let done = export_tab(&state, &tab(T2), Some("D:/out/b.pdf"), || {
+            open(&state, &tab(T2), "D:/d/d.md", vec![]);
+        });
+        assert!(done.written.is_empty());
+        assert!(done.outcome.is_err());
+
+        // A tab with nothing open exports nothing.
+        let done = export_tab(&state, &tab(3), Some("D:/out/x.pdf"), || {});
+        assert_eq!((done.offered, done.written.len()), (None, 0));
     }
 
     #[test]
     fn a_cancelled_export_writes_nothing() {
         let state = state();
-        open(&state, "main", "D:/d/a.md", vec![]);
+        open(&state, &tab(T1), "D:/d/a.md", vec![]);
         let done = export(&state, None, || {});
         assert!(done.written.is_empty());
         assert_eq!(done.outcome, Ok(None));
@@ -1039,19 +1207,23 @@ mod tests {
         assert_eq!((done.offered, done.written.len()), (None, 0));
         assert!(done.outcome.is_err());
 
-        open(&state, "main", "D:/d/a.md", vec![]);
+        open(&state, &tab(T1), "D:/d/a.md", vec![]);
         let done = export(&state, Some("D:/d/x.txt"), || {});
         assert!(done.written.is_empty() && done.outcome.is_err());
 
         let done = export(&state, Some("D:/d/x.pdf"), || {
-            open(&state, "main", "D:/d/b.md", vec![]);
+            open(&state, &tab(T1), "D:/d/b.md", vec![]);
         });
         assert!(done.written.is_empty());
         assert_eq!(done.outcome, Err("畫面上的文件已變更，未匯出 PDF".into()));
+
+        let done = export(&state, Some("D:/d/x.pdf"), || state.close_tab(&tab(T1)));
+        assert!(done.written.is_empty() && done.outcome.is_err());
     }
 
     fn results(
         state: &AppState,
+        tab: &TabKey,
         version: u64,
         jobs: Vec<DiagramJob>,
     ) -> (Receiver<DiagramReady>, TempDir) {
@@ -1063,21 +1235,21 @@ mod tests {
             tikz_allowed: false,
         };
         let (tx, rx) = channel();
-        state.dispatch("main", version, jobs, env, move |ready| {
+        state.dispatch(tab, version, jobs, env, move |ready| {
             let _ = tx.send(ready);
         });
         (rx, dir)
     }
 
     #[test]
-    fn dispatch_reports_each_job() {
+    fn dispatch_reports_each_job_with_its_tab() {
         let state = state();
         let jobs = vec![
             job("dg-0", DiagramKind::Pikchr, r#"box "A""#),
             job("dg-1", DiagramKind::Tikz, "x"),
         ];
-        let version = open(&state, "main", "a.md", jobs.clone());
-        let (rx, _dir) = results(&state, version, jobs);
+        let version = open(&state, &tab(T2), "a.md", jobs.clone());
+        let (rx, _dir) = results(&state, &tab(T2), version, jobs);
         let mut ready: Vec<DiagramReady> = rx.iter().collect();
         ready.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(ready.len(), 2);
@@ -1085,17 +1257,22 @@ mod tests {
         assert_eq!(ready[0].error, None);
         assert_eq!(
             serde_json::to_string(&ready[1]).unwrap(),
-            r#"{"version":1,"id":"dg-1","svg":null,"error":{"type":"consentRequired"}}"#
+            r#"{"tab":2,"version":1,"id":"dg-1","svg":null,"error":{"type":"consentRequired"}}"#
         );
     }
 
     #[test]
-    fn dispatch_drops_jobs_of_an_older_version() {
+    fn dispatch_drops_jobs_of_an_older_version_or_a_closed_tab() {
         let state = state();
         let jobs = vec![job("dg-0", DiagramKind::Pikchr, "box")];
-        let old = open(&state, "main", "a.md", jobs.clone());
-        open(&state, "main", "a.md", jobs.clone());
-        let (rx, _dir) = results(&state, old, jobs);
+        let old = open(&state, &tab(T1), "a.md", jobs.clone());
+        open(&state, &tab(T1), "a.md", jobs.clone());
+        let (rx, _dir) = results(&state, &tab(T1), old, jobs.clone());
+        assert!(rx.iter().next().is_none());
+
+        let v = open(&state, &tab(T2), "a.md", jobs.clone());
+        state.close_tab(&tab(T2));
+        let (rx, _dir) = results(&state, &tab(T2), v, jobs);
         assert!(rx.iter().next().is_none());
     }
 

@@ -10,10 +10,9 @@ pub mod settings;
 pub mod watch;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use tauri::plugin::TauriPlugin;
-use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
+use tauri::{AppHandle, Emitter, Manager, Url, WindowEvent, Wry};
 
 use commands::{AppState, SettingsStore};
 
@@ -43,13 +42,13 @@ pub fn run() {
         .nth(1)
         .and_then(|arg| absolute_from(Path::new(""), &arg.to_string_lossy()))
     {
-        state.set_initial_path("main", path);
+        state.queue_paths(MAIN, vec![path]);
     }
 
     tauri::Builder::default()
         // Must be the first plugin.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            open_window(app, args.get(1), &cwd)
+            open_in_tab(app, args.get(1), &cwd)
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -62,7 +61,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::Destroyed = event {
-                window.state::<AppState>().remove(window.label());
+                window.state::<AppState>().remove_window(window.label());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -73,7 +72,8 @@ pub fn run() {
             commands::get_settings,
             commands::update_ui_settings,
             commands::open_settings_file,
-            commands::initial_path,
+            commands::take_open_paths,
+            commands::close_tab,
             commands::export_pdf,
         ])
         .run(tauri::generate_context!())
@@ -86,25 +86,28 @@ fn absolute_from(cwd: &Path, arg: &str) -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
-/// The window for a second launch of the application.
-fn open_window(app: &AppHandle, arg: Option<&String>, cwd: &str) {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let label = format!("doc-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+/// The one window; its page holds the tabs.
+const MAIN: &str = "main";
+
+/// A second launch of the application: its file becomes a tab of the running
+/// window, which comes to the front.
+fn open_in_tab(app: &AppHandle, arg: Option<&String>, cwd: &str) {
+    let Some(window) = app
+        .get_webview_window(MAIN)
+        .or_else(|| app.webview_windows().into_values().next())
+    else {
+        return;
+    };
     if let Some(path) = arg.and_then(|arg| absolute_from(Path::new(cwd), arg)) {
-        app.state::<AppState>().set_initial_path(&label, path);
+        app.state::<AppState>()
+            .queue_paths(window.label(), vec![path]);
+        // The page takes the queued paths; one that is not listening yet takes
+        // them when it starts.
+        let _ = window.emit_to(window.label(), "open-requested", ());
     }
-    let app = app.clone();
-    // Building a window inside an event handler deadlocks on Windows.
-    std::thread::spawn(move || {
-        let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::default())
-            .title("md-viewer")
-            .inner_size(1100.0, 800.0)
-            .build();
-        if let Err(e) = built {
-            eprintln!("cannot open a window: {e}");
-            app.state::<AppState>().remove(&label);
-        }
-    });
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 #[cfg(test)]
