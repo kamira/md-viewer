@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createShell, type Shell } from '../ui/shell';
 import { Viewer, type DocumentPayload, type Settings } from '../viewer';
 
@@ -462,5 +462,102 @@ describe('printing', () => {
     viewer.setPrinting(false);
     await settle();
     expect(mermaid.themes).toEqual(['default']);
+  });
+});
+
+describe('contents highlight', () => {
+  // A page laid out by hand: where each heading starts, and how far the page can scroll.
+  // The last section is short, so its heading cannot reach the top.
+  let layout: Record<string, number>;
+  let maxScroll: number;
+  let scrollTop: number;
+  const saved = {
+    rect: Element.prototype.getBoundingClientRect,
+    scrollIntoView: Element.prototype.scrollIntoView,
+  };
+  const html = '<h1 id="s0">0</h1><h2 id="s1">1</h2><h2 id="s2">2</h2>';
+  const toc = [
+    { level: 1, text: '0', id: 's0' },
+    { level: 2, text: '1', id: 's1' },
+    { level: 2, text: '2', id: 's2' },
+  ];
+  const active = () => [...shell.tocList.querySelectorAll<HTMLElement>('.toc-item.active')].map((i) => i.dataset.id);
+  const scrollTo = (top: number) => {
+    shell.content.scrollTop = top;
+    shell.content.dispatchEvent(new Event('scroll'));
+  };
+  /** Something above the headings grows, and the browser keeps the page still (scroll anchoring). */
+  const growAbove = async (by: number) => {
+    for (const id of ['s1', 's2']) layout[id] += by;
+    maxScroll += by;
+    scrollTo(scrollTop + by);
+    await settle();
+  };
+
+  beforeEach(() => {
+    layout = { s0: 0, s1: 500, s2: 1000 };
+    maxScroll = 800;
+    scrollTop = 0;
+    Object.defineProperty(shell.content, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => void (scrollTop = Math.max(0, Math.min(value, maxScroll))),
+    });
+    Element.prototype.getBoundingClientRect = function () {
+      const top = this.id in layout ? layout[this.id] - scrollTop : 0;
+      return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top } as DOMRect;
+    };
+    Element.prototype.scrollIntoView = function () {
+      shell.content.scrollTop = layout[this.id];
+    };
+  });
+
+  afterEach(() => {
+    Element.prototype.getBoundingClientRect = saved.rect;
+    Element.prototype.scrollIntoView = saved.scrollIntoView;
+  });
+
+  const item = (id: string) => shell.tocList.querySelector<HTMLElement>(`.toc-item[data-id="${id}"]`)!;
+
+  it('follows the scroll position', async () => {
+    await show(A, { html, toc });
+    scrollTo(600);
+    expect(active()).toEqual(['s1']);
+  });
+
+  it('marks a section jumped to from the contents, even one whose heading cannot reach the top', async () => {
+    await show(A, { html, toc });
+    item('s2').click();
+    expect(scrollTop).toBe(800);
+    expect(active()).toEqual(['s2']);
+    scrollTo(800); // The scroll event of the jump itself.
+    expect(active()).toEqual(['s2']);
+  });
+
+  it('keeps it while diagrams draw in above it', async () => {
+    await show(A, { html, toc });
+    item('s2').click();
+    await growAbove(300);
+    expect(active()).toEqual(['s2']);
+  });
+
+  it('keeps it for a heading a link opened the page at', async () => {
+    await show(A);
+    replies.resolve_link = () => ({ type: 'markdown', path: B, fragment: 's2' });
+    void viewer.followLink('b.md#s2');
+    await settle();
+    await last(opens).done({ html, toc });
+    expect(active()).toEqual(['s2']);
+    await growAbove(300);
+    expect(active()).toEqual(['s2']);
+  });
+
+  it('lets go of it once the reader scrolls, even back to the same place', async () => {
+    await show(A, { html, toc });
+    item('s2').click();
+    scrollTo(300);
+    expect(active()).toEqual(['s0']);
+    scrollTo(800); // End.
+    expect(active()).toEqual(['s1']);
   });
 });

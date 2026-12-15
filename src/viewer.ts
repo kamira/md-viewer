@@ -15,7 +15,7 @@ import {
 } from './diagrams';
 import { classifyHref, fileName, History } from './nav';
 import { resizableToc, setTocWidth, showEmpty, showToast, type Shell } from './ui/shell';
-import { activeHeadingId, buildToc, showActiveHeading, type TocEntry } from './ui/toc';
+import { activeHeadingId, buildToc, jumpHolds, showActiveHeading, type Jump, type TocEntry } from './ui/toc';
 
 /** What `open_document` returns. */
 export interface DocumentPayload {
@@ -100,8 +100,8 @@ export class Viewer {
   private overtaken = false;
   /** Where to be while the page is still growing, and where that put us. */
   private settling?: { place: Place; at: number };
-  /** The heading last jumped to, and where that left the page. */
-  private jump?: { id: string; scrollTop: number };
+  /** The heading last jumped to, until the reader scrolls. */
+  private jump?: Jump;
   private theme: ThemeSetting = 'system';
   private printing = false;
 
@@ -269,7 +269,7 @@ export class Viewer {
     this.settling = undefined;
     const heading = this.heading(id);
     heading?.scrollIntoView?.();
-    this.jump = heading ? { id, scrollTop: this.shell.content.scrollTop } : undefined;
+    this.noteJump(id, heading);
     this.highlightHeading();
   }
 
@@ -278,8 +278,16 @@ export class Viewer {
     const heading = place.fragment === undefined ? undefined : this.heading(place.fragment);
     if (heading) heading.scrollIntoView?.();
     else content.scrollTop = place.scrollY;
-    this.jump = heading ? { id: place.fragment!, scrollTop: content.scrollTop } : undefined;
+    this.noteJump(place.fragment, heading);
     this.settling = { place, at: content.scrollTop };
+  }
+
+  private noteJump(id: string | undefined, heading: Element | undefined): void {
+    const { content } = this.shell;
+    this.jump =
+      id !== undefined && heading
+        ? { id, offset: heading.getBoundingClientRect().top - content.getBoundingClientRect().top }
+        : undefined;
   }
 
   /** Goes to the place again as diagrams arrive, until the reader scrolls. */
@@ -296,6 +304,8 @@ export class Viewer {
       const el = this.heading(id);
       return el ? [{ id, top: el.getBoundingClientRect().top - base }] : [];
     });
+    // Once the reader scrolls, the jump is over, even if they come back to the same place.
+    if (this.jump && !jumpHolds(headings, content.scrollTop, this.jump)) this.jump = undefined;
     showActiveHeading(tocList, activeHeadingId(headings, content.scrollTop, this.jump));
   }
 

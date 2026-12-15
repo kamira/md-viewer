@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { activeHeadingId, buildToc, showActiveHeading, type TocEntry } from '../ui/toc';
+import { activeHeadingId, buildToc, jumpHolds, showActiveHeading, type TocEntry } from '../ui/toc';
 
 const headings = [
   { id: 'a', top: 100 },
@@ -24,16 +24,23 @@ describe('activeHeadingId', () => {
 
   // v0.1.0 acceptance: a jump to a section near the end showed the section before it,
   // because the page cannot scroll that heading up to the top.
-  it('is the heading jumped to while the page stays where the jump left it', () => {
-    const jump = { id: 'c', scrollTop: 400 };
+  // A jump to c left the page at 400, c 100px below the top.
+  const jump = { id: 'c', offset: 100 };
+
+  it('is the heading jumped to while it stays where the jump put it on screen', () => {
     expect(activeHeadingId(headings, 400, jump)).toBe('c');
     expect(activeHeadingId(headings, 400.5, jump)).toBe('c');
+    // Content grew above c and the browser kept the page still.
+    const grown = headings.map((h) => ({ ...h, top: h.top + 300 }));
+    expect(activeHeadingId(grown, 700, jump)).toBe('c');
+    expect(jumpHolds(grown, 700, jump)).toBe(true);
   });
 
-  it('follows the scroll position again once the reader scrolls away from the jump', () => {
-    const jump = { id: 'c', scrollTop: 400 };
+  it('follows the scroll position again once the reader scrolls', () => {
+    expect(jumpHolds(headings, 380, jump)).toBe(false);
     expect(activeHeadingId(headings, 380, jump)).toBe('b');
     expect(activeHeadingId(headings, 50, jump)).toBeUndefined();
+    expect(jumpHolds(headings.slice(0, 2), 400, jump)).toBe(false);
   });
 });
 
@@ -133,6 +140,27 @@ describe('folding the contents', () => {
     expect(shown()).toEqual(['a', 'f', 'g', 'h']);
     toggle('a')!.click();
     expect(shown()).toEqual(['a', 'b', 'e', 'f', 'g', 'h']);
+  });
+
+  it('tells screen readers the fold state on the item that takes the keys, and names each toggle', () => {
+    const { item, toggle } = contents();
+    expect(item('b').getAttribute('aria-expanded')).toBe('true');
+    expect(item('c').hasAttribute('aria-expanded')).toBe(false);
+    toggle('b')!.click();
+    expect(item('b').getAttribute('aria-expanded')).toBe('false');
+    expect(toggle('b')!.getAttribute('aria-label')).toContain('b');
+    expect(toggle('a')!.getAttribute('aria-label')).not.toBe(toggle('b')!.getAttribute('aria-label'));
+  });
+
+  it('moves focus to the folded heading when its toggle hides the focused item', () => {
+    const { item, toggle } = contents();
+    item('c').focus();
+    toggle('a')!.click();
+    expect(document.activeElement).toBe(item('a'));
+    toggle('a')!.click();
+    item('e').focus();
+    toggle('f')!.click();
+    expect(document.activeElement).toBe(item('e'));
   });
 
   it('does not jump when the toggle is clicked', () => {
