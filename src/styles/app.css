@@ -1,0 +1,145 @@
+/* The window around the document (design 7b), and the colours of both themes. */
+:root {
+  --bg: #ffffff;
+  --panel: #f6f8fa;
+  --text: #1f2328;
+  --muted: #59636e;
+  --border: #d1d9e0;
+  --accent: #0969da;
+  --hover: #8883;
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --text: #e6edf3;
+  --muted: #9198a1;
+  --border: #3d444d;
+  --accent: #4493f8;
+  color-scheme: dark;
+}
+
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body {
+  font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+
+[hidden] { display: none !important; }
+
+.app { height: 100%; display: flex; flex-direction: column; --toc-width: 220px; }
+.app .spacer { flex: 1; }
+
+.app button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.app > .toolbar {
+  display: flex;
+  gap: 4px;
+  padding: 4px 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+  user-select: none;
+}
+.toolbar button { padding: 3px 10px; min-width: 32px; }
+.toolbar button:hover:enabled { background: var(--hover); }
+.toolbar button:disabled { opacity: 0.4; cursor: default; }
+
+.app > .panes { flex: 1; display: flex; min-height: 0; }
+
+.app .toc {
+  width: var(--toc-width);
+  flex: none;
+  overflow: auto;
+  background: var(--panel);
+  padding: 8px 4px;
+  font-size: 13px;
+  user-select: none;
+}
+.toc-title { color: var(--muted); padding: 0 8px 6px; }
+.app .toc-item {
+  display: block;
+  width: 100%;
+  padding-block: 3px;
+  padding-right: 8px;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: 0;
+}
+.toc-item:hover { background: var(--hover); }
+.toc-item.active { border-left-color: var(--accent); color: var(--accent); }
+
+.app .divider {
+  width: 5px;
+  flex: none;
+  cursor: col-resize;
+  border-left: 1px solid var(--border);
+  touch-action: none;
+}
+.divider:hover { background: var(--hover); }
+
+.app .content { flex: 1; min-width: 0; overflow: auto; position: relative; }
+
+.app .empty {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  padding: 24px;
+}
+.empty-hint { font-size: 22px; color: var(--muted); }
+.empty ul { list-style: none; padding: 0; max-width: 100%; }
+.app .empty li button { color: var(--accent); overflow-wrap: anywhere; text-align: left; }
+
+.app > .status {
+  display: flex;
+  gap: 16px;
+  padding: 2px 12px;
+  min-height: 20px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  user-select: none;
+}
+
+.app > .toast {
+  position: fixed;
+  right: 16px;
+  bottom: 36px;
+  max-width: 60%;
+  padding: 8px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 12px #0003;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.toast button { margin-left: 8px; color: var(--accent); }
+
+.app > .print-wait {
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px 20px;
+  font-size: 14px;
+}
+.print-wait::backdrop { background: #0006; }
+.print-wait button { margin-right: 8px; border-color: var(--border); }

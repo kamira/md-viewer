@@ -1,0 +1,41 @@
+/* On paper: the document alone, light, over as many pages as it needs.
+   The screen's style sheets load after this one, so every selector here starts
+   at `:root` to be the more specific. */
+@media print {
+  /* Whatever the theme: the webview's own print dialog reads this too. */
+  :root, :root[data-theme] {
+    --bg: #ffffff;
+    --panel: #f6f8fa;
+    --text: #1f2328;
+    --muted: #59636e;
+    --border: #d1d9e0;
+    --accent: #0969da;
+    color-scheme: light;
+  }
+
+  /* Printing does not scroll. */
+  :root, :root body { height: auto; overflow: visible; }
+  :root .app, :root .app > .panes, :root .app .content { display: block; height: auto; overflow: visible; }
+
+  :root .app > .toolbar, :root .app .toc, :root .app .divider, :root .app > .status,
+  :root .app > .toast, :root .app > .print-wait, :root .app .empty { display: none !important; }
+
+  :root .app .markdown-body { width: 100%; max-width: none; margin: 0; padding: 0; }
+
+  :root :is(.diagram, table, pre, img) { break-inside: avoid; }
+  :root :is(h1, h2, h3, h4) { break-after: avoid; }
+
+  /* What scrolls on screen would be cut off on paper. */
+  :root .markdown-body pre, :root .diagram-source pre { white-space: pre-wrap; overflow: visible; }
+  :root .markdown-body table { display: table; overflow: visible; }
+  :root .markdown-body .diagram { overflow: visible; }
+  :root .markdown-body .diagram svg, :root .markdown-body .diagram canvas { max-width: 100%; height: auto; }
+
+  :root .markdown-body a[href^="http://" i]::after,
+  :root .markdown-body a[href^="https://" i]::after { content: " (" attr(href) ")"; overflow-wrap: anywhere; }
+
+  /* Buttons do nothing on paper, and an unanswered TikZ question is a note. */
+  :root .markdown-body .diagram button { display: none; }
+  :root .markdown-body .diagram-consent > * { display: none !important; }
+  :root .markdown-body .diagram-consent::before { content: "TikZ 圖未執行"; }
+}

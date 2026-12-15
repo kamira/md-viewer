@@ -1,0 +1,46 @@
+# A pushed `v*` tag builds the NSIS installer and publishes it as a GitHub
+# Release. Set the version in src-tauri/tauri.conf.json before tagging: the
+# installer is named after it, not after the tag.
+name: Release
+on:
+  push:
+    tags:
+      - 'v*'
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches the app version
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:TAG -cne "v$version") {
+            throw "Tag $env:TAG does not match version $version in src-tauri/tauri.conf.json. Update the version, then tag v$version."
+          }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm test
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      # Runs `tauri build`; tauri.conf.json asks for the per-user NSIS installer.
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: md-viewer ${{ github.ref_name }}
+          releaseBody: |
+            Windows 安裝檔（NSIS，安裝在目前使用者帳號下，不需要系統管理員權限）。
+            安裝檔沒有程式碼簽章，SmartScreen 出現警告時，請按「其他資訊」再按「仍要執行」。
+          uploadUpdaterJson: false
