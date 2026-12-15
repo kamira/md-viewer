@@ -124,6 +124,17 @@ const press = (text: string) =>
   );
 
 describe('printDocument', () => {
+  it('prints nothing when another tab is on screen once the diagrams are done', async () => {
+    doc.innerHTML = box('pending');
+    const printing = printDocument();
+    await settle();
+    tab = 2;
+    finish(doc.firstElementChild!);
+    await printing;
+    expect(log).toEqual(['light', 'restore']);
+    expect(shell.toast.textContent).toBe('畫面上的文件已變更，未列印');
+  });
+
   it('prints in the light theme and then puts the theme back', async () => {
     doc.innerHTML = box('done');
     await printDocument();

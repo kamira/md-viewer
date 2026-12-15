@@ -1,21 +1,31 @@
 //! The `mdimg` protocol: a tab may load the images its document refers to,
-//! by their position in that list and in no other way.
+//! by their position in that list and in no other way. Every open of a
+//! document gets a random token that its image URLs carry, so no text, in this
+//! document or another, can write a URL that reaches a tab's images.
 
 use std::path::PathBuf;
 
 use tauri::http::{HeaderValue, Response, StatusCode, header};
 
-/// The start of the image URLs for one version of a tab's document. The tab
-/// picks whose list is read; the version keeps the webview from showing an image
-/// it cached for another document.
-pub fn url_base(tab: u64, version: u64) -> String {
+/// A fresh token for one open of a document: 128 random bits, in hex.
+pub fn new_token() -> String {
+    let mut bytes = [0u8; 16];
+    // Without the system's randomness the application cannot keep tabs apart.
+    getrandom::fill(&mut bytes).expect("no system randomness");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The start of the image URLs for one open of a tab's document. The tab picks
+/// whose list is read; the token is the proof that the URL came from that open
+/// (and keeps the webview from showing an image it cached for another one).
+pub fn url_base(tab: u64, token: &str) -> String {
     // WebView2 offers custom schemes as `http://{scheme}.localhost`.
     let origin = if cfg!(windows) {
         "http://mdimg.localhost"
     } else {
         "mdimg://localhost"
     };
-    format!("{origin}/{tab}/{version}/")
+    format!("{origin}/{tab}/{token}/")
 }
 
 /// The tab an image URL path names, and the rest of the path, which keeps its
@@ -30,15 +40,14 @@ pub fn split_tab(uri_path: &str) -> Option<(u64, &str)> {
     Some((tab.parse().ok()?, &rest[end..]))
 }
 
-/// The entry of `allow` named by `/{index}` or `/{version}/{index}`.
-pub fn lookup<'a>(allow: &'a [PathBuf], uri_path: &str) -> Option<&'a PathBuf> {
-    let rest = uri_path.strip_prefix('/')?;
-    let (version, index) = match rest.split_once('/') {
-        Some((version, index)) => (Some(version), index),
-        None => (None, rest),
-    };
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    if !version.is_none_or(digits) || !digits(index) {
+/// The entry of `allow` named by `/{token}/{index}`, where `token` must be the
+/// document's own. There is no form without it.
+pub fn lookup<'a>(allow: &'a [PathBuf], token: &str, uri_path: &str) -> Option<&'a PathBuf> {
+    let (given, index) = uri_path.strip_prefix('/')?.split_once('/')?;
+    if token.is_empty() || given != token {
+        return None;
+    }
+    if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     allow.get(index.parse::<usize>().ok()?)
@@ -86,44 +95,59 @@ mod tests {
     #[test]
     fn image_allowlist_rejects_out_of_range_index() {
         let allow = allow();
-        assert_eq!(lookup(&allow, "/1"), Some(&allow[1]));
-        assert_eq!(lookup(&allow, "/2"), None);
-        assert_eq!(lookup(&allow, "/99999999999999999999999"), None);
-        assert_eq!(lookup(&[], "/0"), None);
+        assert_eq!(lookup(&allow, "tok", "/tok/1"), Some(&allow[1]));
+        assert_eq!(lookup(&allow, "tok", "/tok/2"), None);
+        assert_eq!(lookup(&allow, "tok", "/tok/99999999999999999999999"), None);
+        assert_eq!(lookup(&[], "tok", "/tok/0"), None);
     }
 
     #[test]
-    fn image_allowlist_takes_only_an_index() {
+    fn image_allowlist_takes_only_the_token_and_an_index() {
         let allow = allow();
-        assert_eq!(lookup(&allow, "/7/1"), Some(&allow[1]));
+        assert_eq!(lookup(&allow, "tok", "/tok/0"), Some(&allow[0]));
         for path in [
             "",
             "/",
-            "/a.png",
-            "/+1",
-            "/-1",
-            "/ 1",
-            "/1/",
-            "/0x1",
-            "/1.png",
-            "/C:/a.png",
-            "/%30",
-            "/../0",
-            "/a/0",
-            "/1/2/0",
-            "//0",
+            "/0",
+            "/1",
+            "/7/1",
+            "/TOK/1",
+            "/to/1",
+            "/tokk/1",
+            "//1",
+            "/tok/",
+            "/tok/a.png",
+            "/tok/+1",
+            "/tok/-1",
+            "/tok/ 1",
+            "/tok/1/",
+            "/tok/0x1",
+            "/tok/1.png",
+            "/tok/%30",
+            "/tok/../0",
+            "/tok/1/0",
         ] {
-            assert_eq!(lookup(&allow, path), None, "{path:?}");
+            assert_eq!(lookup(&allow, "tok", path), None, "{path:?}");
         }
+        // A document with no token yet has no images to give.
+        assert_eq!(lookup(&allow, "", "//0"), None);
     }
 
     #[test]
-    fn image_urls_carry_the_tab_and_version() {
-        let base = url_base(2, 3);
+    fn tokens_are_long_random_and_url_safe() {
+        let (a, b) = (new_token(), new_token());
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 32);
+        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn image_urls_carry_the_tab_and_token() {
+        let base = url_base(2, "ab12");
         if cfg!(windows) {
-            assert_eq!(base, "http://mdimg.localhost/2/3/");
+            assert_eq!(base, "http://mdimg.localhost/2/ab12/");
         } else {
-            assert_eq!(base, "mdimg://localhost/2/3/");
+            assert_eq!(base, "mdimg://localhost/2/ab12/");
         }
     }
 
@@ -131,7 +155,17 @@ mod tests {
     fn the_tab_comes_first_in_the_path() {
         assert_eq!(split_tab("/3/1/0"), Some((3, "/1/0")));
         assert_eq!(split_tab("/3/0"), Some((3, "/0")));
-        for path in ["", "/", "/3", "//1/0", "/x/1/0", "/+3/1/0", "/-3/1/0", "/3a/0", "/99999999999999999999999/0"] {
+        for path in [
+            "",
+            "/",
+            "/3",
+            "//1/0",
+            "/x/1/0",
+            "/+3/1/0",
+            "/-3/1/0",
+            "/3a/0",
+            "/99999999999999999999999/0",
+        ] {
             assert_eq!(split_tab(path), None, "{path:?}");
         }
     }

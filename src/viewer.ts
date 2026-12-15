@@ -64,7 +64,15 @@ export class Viewer {
   current?: Tab;
   private nextId = 1;
   private theme: ThemeSetting = 'system';
+  /**
+   * A print or export is under way: the tab on screen is what it outputs, so
+   * nothing may open a tab or switch to another until it ends.
+   */
   private printing = false;
+  /** Files asked for while printing, opened once it ends. */
+  private held: [path: string, fragment: string | undefined][] = [];
+  /** A later launch left files while printing; the backend keeps them until then. */
+  private requestHeld = false;
   private tabHost: TabHost;
 
   constructor(
@@ -100,13 +108,19 @@ export class Viewer {
     setTocWidth(this.shell, settings.toc_width);
     this.shell.tocPane.hidden = this.shell.divider.hidden = !settings.toc_visible;
     this.showTheme();
-    const opening = this.openRequested();
-    if (this.tabs.length === 0) this.showEmpty(settings.recent_files);
-    await opening;
+    // Tabs of an earlier page in this window (a reload) are gone.
+    await this.attempt(this.host.invoke('reset_tabs'));
+    const paths = (await this.host.invoke<string[]>('take_open_paths')) ?? [];
+    if (paths.length === 0 && this.tabs.length === 0) this.showEmpty(settings.recent_files);
+    await Promise.all(paths.map((path) => this.open(path)));
   }
 
   /** Opens the files the backend holds for this window: from the command line, or a later launch. */
   async openRequested(): Promise<void> {
+    if (this.printing) {
+      this.requestHeld = true;
+      return;
+    }
     const paths = await this.host.invoke<string[]>('take_open_paths');
     await Promise.all((paths ?? []).map((path) => this.open(path)));
   }
@@ -115,6 +129,10 @@ export class Viewer {
 
   /** Shows `path` in its tab, opening one if no tab has it, and then goes to `fragment`. */
   open(path: string, fragment?: string): Promise<void> {
+    if (this.printing) {
+      this.held.push([path, fragment]);
+      return Promise.resolve();
+    }
     const open = this.tabs.find((tab) => comparable(tab.path) === comparable(path));
     if (open) {
       this.select(open);
@@ -137,6 +155,7 @@ export class Viewer {
   }
 
   select(tab: Tab): void {
+    if (this.printing && tab !== this.current) return;
     if (this.current !== tab) {
       this.current?.hide();
       this.current = tab;
@@ -147,7 +166,7 @@ export class Viewer {
 
   /** Closes `tab`, the current one by default; the one to its right, else left, comes to the front. */
   close(tab: Tab | undefined = this.current): void {
-    if (!tab) return;
+    if (!tab || (this.printing && tab === this.current)) return;
     const index = this.tabs.indexOf(tab);
     if (index < 0) return;
     this.tabs.splice(index, 1);
@@ -180,6 +199,7 @@ export class Viewer {
   }
 
   reload(): Promise<void> {
+    if (this.printing) return Promise.resolve();
     return this.current?.reload() ?? Promise.resolve();
   }
 
@@ -257,6 +277,9 @@ export class Viewer {
     else if (ctrl && key === 'tab') action = () => this.cycle(event.shiftKey ? -1 : 1);
     else return;
     event.preventDefault();
+    // What would open, close, switch or read a tab again waits until printing ends: it does not happen.
+    const changesTabs = key === 'o' || key === 'w' || key === 'tab' || key === 'f5' || key === 'r';
+    if (this.printing && changesTabs) return;
     if (!event.repeat || key === 'tab') void action();
   }
 
@@ -299,9 +322,20 @@ export class Viewer {
     this.changeTheme(() => {});
   }
 
-  /** Shows the page light for printing, or in its own theme again. */
+  /**
+   * Shows the page light for printing, or in its own theme again. Meanwhile
+   * the tab on screen stays: what was opened in the meantime opens after.
+   */
   setPrinting(on: boolean): void {
     this.changeTheme(() => (this.printing = on));
+    if (on) return;
+    const held = this.held;
+    this.held = [];
+    for (const [path, fragment] of held) void this.open(path, fragment);
+    if (this.requestHeld) {
+      this.requestHeld = false;
+      void this.openRequested();
+    }
   }
 
   /** Only the tab on screen is drawn again now; the others when they are shown. */

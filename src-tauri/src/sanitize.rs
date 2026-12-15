@@ -9,9 +9,31 @@ use markup5ever::data::NAMED_ENTITIES;
 use quick_xml::events::{BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer, XmlVersion, escape::partial_escape};
 
+/// Cleans `html`, dropping every `mdimg` URL in it.
 pub fn sanitize_html(html: &str) -> String {
-    static CLEANER: LazyLock<Builder<'static>> = LazyLock::new(cleaner);
+    static CLEANER: LazyLock<Builder<'static>> = LazyLock::new(|| cleaner(String::new()));
     drop_other_inputs(&CLEANER.clean(html).to_string())
+}
+
+/// Cleans `html`, keeping only the `mdimg` URLs that start with `own`: the base
+/// render gave this document's images. Any other, written by the document
+/// itself, would name another tab's images.
+pub fn sanitize_html_keeping(html: &str, own: &str) -> String {
+    drop_other_inputs(&cleaner(own.to_string()).clean(html).to_string())
+}
+
+/// Whether `value`, once the webview resolves it against the page, is an image
+/// URL of the `mdimg` protocol.
+fn is_mdimg(value: &str) -> bool {
+    static PAGE: LazyLock<Url> =
+        LazyLock::new(|| Url::parse("http://tauri.localhost/").expect("a URL"));
+    match PAGE.join(value) {
+        Ok(url) => {
+            url.scheme().eq_ignore_ascii_case("mdimg") || url.host_str() == Some("mdimg.localhost")
+        }
+        // Not a URL the webview could load either; checked as text all the same.
+        Err(_) => value.to_ascii_lowercase().contains("mdimg"),
+    }
 }
 
 /// Removes every `<input>` but checkboxes. ammonia cannot drop an element for
@@ -46,7 +68,7 @@ fn tag_len(tag: &str) -> usize {
     tag.len()
 }
 
-fn cleaner() -> Builder<'static> {
+fn cleaner(own: String) -> Builder<'static> {
     let mut builder = Builder::default();
     builder
         .add_tags(["details", "summary", "input", "section", "sup", "sub"])
@@ -59,9 +81,11 @@ fn cleaner() -> Builder<'static> {
         .url_schemes(HashSet::from(["http", "https", "mailto", "mdimg", "data"]))
         .url_relative(UrlRelative::PassThrough)
         .link_rel(None)
-        .attribute_filter(|element, attribute, value| {
-            let allowed = !matches!(attribute, "href" | "src" | "cite")
-                || data_url_is_allowed(element, attribute, value);
+        .attribute_filter(move |element, attribute, value| {
+            let url = matches!(attribute, "href" | "src" | "cite");
+            let allowed = !url
+                || (data_url_is_allowed(element, attribute, value)
+                    && (!is_mdimg(value) || (!own.is_empty() && value.starts_with(&own))));
             allowed.then_some(value.into())
         });
     builder
@@ -586,10 +610,60 @@ mod tests {
     }
 
     #[test]
-    fn keeps_mdimg_and_relative_links() {
-        let s = sanitize_html(r#"<img src="http://mdimg.localhost/0"><a href="other.md#x">o</a>"#);
-        assert!(s.contains("mdimg.localhost/0"));
+    fn keeps_its_own_image_urls_and_relative_links() {
+        let own = "http://mdimg.localhost/1/c0ffee/";
+        let s = sanitize_html_keeping(
+            r#"<img src="http://mdimg.localhost/1/c0ffee/0"><a href="other.md#x">o</a>"#,
+            own,
+        );
+        assert!(s.contains("mdimg.localhost/1/c0ffee/0"), "{s}");
         assert!(s.contains("other.md#x"));
+    }
+
+    /// A document may name the image URLs of another tab, but it cannot have them loaded.
+    #[test]
+    fn drops_image_urls_the_document_wrote() {
+        let own = "http://mdimg.localhost/2/c0ffee/";
+        for url in [
+            "http://mdimg.localhost/1/0",
+            "http://mdimg.localhost/1/beef/0",
+            "HTTP://MDIMG.LOCALHOST/1/0",
+            "https://mdimg.localhost/1/0",
+            "//mdimg.localhost/1/0",
+            "\\\\mdimg.localhost/1/0",
+            " http://mdimg.localhost/1/0",
+            "http://mdimg.localhost:80/1/0",
+            "mdimg://localhost/1/0",
+            "MdImg:/localhost/1/0",
+            // Its own base with the wrong scheme, or a lookalike of it.
+            "https://mdimg.localhost/2/c0ffee/0",
+            "http://mdimg.localhost/2/c0ffee",
+        ] {
+            let html = format!(r#"<img src="{url}"><a href="{url}">a</a><q cite="{url}">q</q>"#);
+            for out in [sanitize_html(&html), sanitize_html_keeping(&html, own)] {
+                assert!(!out.to_lowercase().contains("mdimg"), "{url}: {out}");
+            }
+        }
+    }
+
+    #[test]
+    fn render_drops_mdimg_urls_of_the_text_and_keeps_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pic.png"), b"x").unwrap();
+        let ctx = RenderCtx {
+            doc_dir: dir.path().to_path_buf(),
+            image_url_base: "http://mdimg.localhost/2/c0ffee/".to_string(),
+        };
+        let out = render(
+            "![a](http://mdimg.localhost/1/0)\n\n<img src=\"http://mdimg.localhost/1/0\">\n\n![b](pic.png)\n\n[c](mdimg://localhost/1/0)",
+            &ctx,
+        )
+        .html;
+        assert_eq!(out.matches("mdimg").count(), 1, "{out}");
+        assert!(
+            out.contains(r#"src="http://mdimg.localhost/2/c0ffee/0""#),
+            "{out}"
+        );
     }
 
     #[test]

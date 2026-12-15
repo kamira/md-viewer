@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use percent_encoding::percent_decode_str;
@@ -81,6 +81,8 @@ impl SettingsStore {
 /// What a tab shows.
 pub struct OpenDoc {
     pub version: u64,
+    /// The secret part of this open's image URLs.
+    pub token: String,
     pub path: PathBuf,
     pub jobs: Vec<DiagramJob>,
     pub images: Vec<PathBuf>,
@@ -162,6 +164,8 @@ impl Pool {
 pub struct AppState {
     pub settings: SettingsStore,
     tabs: Tabs,
+    /// Tabs the page closed; they stay closed until the page starts over.
+    closed: Mutex<HashSet<TabKey>>,
     /// Files a window is to open as tabs: from the command line, or from a
     /// second launch, until its page asks for them.
     pending: Mutex<HashMap<String, Vec<String>>>,
@@ -176,6 +180,7 @@ impl AppState {
         AppState {
             settings,
             tabs: Tabs::default(),
+            closed: Mutex::default(),
             pending: Mutex::default(),
             versions: AtomicU64::new(0),
             pool: Pool::new(WORKERS),
@@ -194,10 +199,16 @@ impl AppState {
         lock(&self.pending).remove(label).unwrap_or_default()
     }
 
-    /// The version number for a document about to be opened in the tab.
-    pub fn begin(&self, tab: &TabKey) -> u64 {
+    /// The version number for a document about to be opened in the tab, or
+    /// nothing if the tab was closed: an open that lost the race with closing
+    /// its tab must not bring the tab's state back.
+    pub fn begin(&self, tab: &TabKey) -> Option<u64> {
+        let closed = lock(&self.closed);
+        if closed.contains(tab) {
+            return None;
+        }
         lock(&self.tabs).entry(tab.clone()).or_default();
-        self.versions.fetch_add(1, Ordering::Relaxed) + 1
+        Some(self.versions.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
     /// Makes `doc` what the tab shows, unless an open begun later got there
@@ -300,16 +311,27 @@ impl AppState {
         let (tab, rest) = images::split_tab(uri_path)?;
         let tabs = lock(&self.tabs);
         let doc = tabs.get(&key(label, tab))?.doc.as_ref()?;
-        images::lookup(&doc.images, rest).cloned()
+        images::lookup(&doc.images, &doc.token, rest).cloned()
     }
 
-    /// Forgets the tab, which also stops watching its file.
+    /// Forgets the tab, which also stops watching its file, for good.
     pub fn close_tab(&self, tab: &TabKey) {
+        // Same order as `begin`, so no open slips in between.
+        let mut closed = lock(&self.closed);
+        closed.insert(tab.clone());
         lock(&self.tabs).remove(tab);
     }
 
-    pub fn remove_window(&self, label: &str) {
+    /// The window's page started (again): the tabs of an earlier page are gone,
+    /// and their numbers free.
+    pub fn reset_window(&self, label: &str) {
+        let mut closed = lock(&self.closed);
+        closed.retain(|(window, _)| window != label);
         lock(&self.tabs).retain(|(window, _), _| window != label);
+    }
+
+    pub fn remove_window(&self, label: &str) {
+        self.reset_window(label);
         lock(&self.pending).remove(label);
     }
 
@@ -447,7 +469,7 @@ pub async fn open_document(
     let path = std::path::absolute(&path).map_err(|e| format!("無法讀取此檔案：{e}"))?;
     let shown = path.to_string_lossy().into_owned();
     let tab_key = key(window.label(), tab);
-    let version = state.begin(&tab_key);
+    let version = state.begin(&tab_key).ok_or("分頁已關閉")?;
 
     // Watching starts before reading, so no save falls in between.
     let watcher = {
@@ -469,12 +491,14 @@ pub async fn open_document(
         .ok()
     };
 
+    let token = images::new_token();
+    let image_url_base = images::url_base(tab, &token);
     let file = path.clone();
     let (rendered, words) = tauri::async_runtime::spawn_blocking(move || {
         let text = read_markdown(&file)?;
         let ctx = RenderCtx {
             doc_dir: file.parent().map(Path::to_path_buf).unwrap_or_default(),
-            image_url_base: images::url_base(tab, version),
+            image_url_base,
         };
         Ok::<_, String>((render(&text, &ctx), word_count(&text)))
     })
@@ -501,6 +525,7 @@ pub async fn open_document(
         &tab_key,
         OpenDoc {
             version,
+            token,
             path: path.clone(),
             jobs: rendered.jobs.clone(),
             images: rendered.images,
@@ -572,6 +597,12 @@ pub fn open_settings_file(state: State<'_, AppState>) -> Result<(), String> {
         .create_if_missing(&path)
         .map_err(|e| format!("無法儲存設定：{e}"))?;
     tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| format!("無法開啟設定檔：{e}"))
+}
+
+/// The page starts: forget the tabs of an earlier page of this window.
+#[tauri::command]
+pub fn reset_tabs(window: WebviewWindow, state: State<'_, AppState>) {
+    state.reset_window(window.label());
 }
 
 /// The files this window is to open as tabs: from the command line, and from
@@ -772,9 +803,11 @@ mod tests {
         }
     }
 
+    /// A document whose image token is its version, so tests can write its URLs.
     fn doc(version: u64, path: &str, jobs: Vec<DiagramJob>, image: &str) -> OpenDoc {
         OpenDoc {
             version,
+            token: version.to_string(),
             path: path.into(),
             jobs,
             images: vec![image.into()],
@@ -790,7 +823,7 @@ mod tests {
     }
 
     fn open(state: &AppState, tab: &TabKey, path: &str, jobs: Vec<DiagramJob>) -> u64 {
-        let version = state.begin(tab);
+        let version = state.begin(tab).unwrap();
         assert!(state.commit(tab, doc(version, path, jobs, "a.png")));
         version
     }
@@ -827,17 +860,17 @@ mod tests {
     #[test]
     fn versions_are_unique_across_tabs_and_windows() {
         let state = state();
-        assert_eq!(state.begin(&tab(T1)), 1);
-        assert_eq!(state.begin(&tab(T2)), 2);
-        assert_eq!(state.begin(&tab(T1)), 3);
-        assert_eq!(state.begin(&key("other", T1)), 4);
+        assert_eq!(state.begin(&tab(T1)).unwrap(), 1);
+        assert_eq!(state.begin(&tab(T2)).unwrap(), 2);
+        assert_eq!(state.begin(&tab(T1)).unwrap(), 3);
+        assert_eq!(state.begin(&key("other", T1)).unwrap(), 4);
     }
 
     #[test]
     fn a_slow_open_does_not_replace_a_newer_one() {
         let state = state();
-        let slow = state.begin(&tab(T1));
-        let fast = state.begin(&tab(T1));
+        let slow = state.begin(&tab(T1)).unwrap();
+        let fast = state.begin(&tab(T1)).unwrap();
         assert!(state.commit(&tab(T1), doc(fast, "new.md", vec![], "new.png")));
         assert!(!state.commit(&tab(T1), doc(slow, "old.md", vec![], "old.png")));
         assert_eq!(
@@ -849,9 +882,9 @@ mod tests {
     #[test]
     fn a_tab_reaches_only_its_own_images() {
         let state = state();
-        let va = state.begin(&tab(T1));
+        let va = state.begin(&tab(T1)).unwrap();
         state.commit(&tab(T1), doc(va, "a.md", vec![], "a.png"));
-        let vb = state.begin(&tab(T2));
+        let vb = state.begin(&tab(T2)).unwrap();
         state.commit(&tab(T2), doc(vb, "b.md", vec![], "b.png"));
         assert_eq!(
             state.image("main", &format!("/1/{va}/0")),
@@ -871,6 +904,35 @@ mod tests {
         // No tab, no image.
         assert_eq!(state.image("main", "/0"), None);
         assert_eq!(state.image("main", "/x/1/0"), None);
+    }
+
+    /// What a document's own text can put in an image URL: it knows the tab
+    /// numbers and versions, but not the token of another open.
+    #[test]
+    fn a_url_written_into_another_document_cannot_fetch_a_tabs_image() {
+        let state = state();
+        let va = state.begin(&tab(T1)).unwrap();
+        let mut a = doc(va, "a.md", vec![], "a.png");
+        a.token = images::new_token();
+        let token = a.token.clone();
+        state.commit(&tab(T1), a);
+        let vb = state.begin(&tab(T2)).unwrap();
+        state.commit(&tab(T2), doc(vb, "b.md", vec![], "b.png"));
+        for path in [
+            "/1/0".to_string(),
+            format!("/1/{va}/0"),
+            format!("/1/{vb}/0"),
+            "/1//0".into(),
+            "/1/0/0".into(),
+            format!("/1/{}/0", token.to_uppercase()),
+            format!("/1/{}/0", &token[..31]),
+        ] {
+            assert_eq!(state.image("main", &path), None, "{path}");
+        }
+        assert_eq!(
+            state.image("main", &format!("/1/{token}/0")),
+            Some(PathBuf::from("a.png"))
+        );
     }
 
     #[test]
@@ -898,10 +960,34 @@ mod tests {
     #[test]
     fn a_closed_tab_is_not_brought_back_by_a_late_open() {
         let state = state();
-        let v = state.begin(&tab(T1));
+        let v = state.begin(&tab(T1)).unwrap();
         state.close_tab(&tab(T1));
         assert!(!state.commit(&tab(T1), doc(v, "a.md", vec![], "a.png")));
         assert_eq!(state.image("main", &format!("/1/{v}/0")), None);
+    }
+
+    // An open that starts after its tab was closed, or names a closed tab.
+    #[test]
+    fn a_closed_tab_cannot_be_opened_again() {
+        let state = state();
+        open(&state, &tab(T1), "a.md", vec![]);
+        state.close_tab(&tab(T1));
+        assert_eq!(state.begin(&tab(T1)), None);
+        // Another window's tab of the same number is its own.
+        assert!(state.begin(&key("other", T1)).is_some());
+    }
+
+    #[test]
+    fn a_new_page_starts_over_with_no_tabs() {
+        let state = state();
+        let v = open(&state, &tab(T1), "a.md", vec![]);
+        open(&state, &key("other", T1), "b.md", vec![]);
+        state.close_tab(&tab(T2));
+        state.reset_window("main");
+        assert_eq!(state.image("main", &format!("/1/{v}/0")), None);
+        assert!(state.begin(&tab(T1)).is_some());
+        assert!(state.begin(&tab(T2)).is_some());
+        assert!(state.image("other", "/1/2/0").is_some());
     }
 
     #[test]
@@ -1171,10 +1257,7 @@ mod tests {
             open(&state, &tab(T1), "D:/d/c.md", vec![]);
             state.close_tab(&tab(T1));
         });
-        assert_eq!(
-            done.offered,
-            Some((PathBuf::from("D:/d"), "b.pdf".into()))
-        );
+        assert_eq!(done.offered, Some((PathBuf::from("D:/d"), "b.pdf".into())));
         assert_eq!(done.written, [PathBuf::from("D:/out/b.pdf")]);
         assert!(state.linked(&tab(T2), Path::new("D:/out/b.pdf")));
         assert!(!state.linked(&tab(T1), Path::new("D:/out/b.pdf")));

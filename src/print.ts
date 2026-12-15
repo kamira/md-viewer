@@ -136,7 +136,14 @@ async function exclusively(job: () => Promise<void>): Promise<void> {
 export async function printDocument(): Promise<void> {
   const shown = host.current();
   if (shown === undefined) return;
-  await exclusively(() => asPrinted(shown.page, systemPrint));
+  await exclusively(() =>
+    asPrinted(shown.page, async () => {
+      // The keyboard, a later launch and the file watcher work behind the dialog.
+      const now = host.current();
+      if (now?.tab !== shown.tab || now.path !== shown.path) throw '畫面上的文件已變更，未列印';
+      return systemPrint();
+    }),
+  );
 }
 
 /** Exports `tab`, which shows `path`, while it is the one on screen. */

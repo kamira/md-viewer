@@ -135,6 +135,28 @@ describe('start', () => {
     expect(tabNames()).toEqual(['recent.md']);
   });
 
+  it('does not show the empty screen first when launched with a file', async () => {
+    const root = document.createElement('div');
+    document.body.replaceChildren(root);
+    const fresh = createShell(root);
+    const started = new Viewer(fresh, {
+      invoke: (async (cmd: string) => (cmd === 'take_open_paths' ? [A] : cmd === 'get_settings' ? settings : new Promise(() => {}))) as never,
+      openUrl: async () => {},
+      pickFile: async () => null,
+      setTitle: () => {},
+      prefersDark: () => false,
+      now: () => new Date(),
+    });
+    void started.start();
+    await settle();
+    expect(fresh.empty.querySelector('.empty-hint')).toBeNull();
+    expect(fresh.empty.hidden).toBe(true);
+  });
+
+  it('tells the backend to forget the tabs of an earlier page', async () => {
+    expect(called('reset_tabs')).toEqual([undefined]);
+  });
+
   it('opens each path the window was started with as a tab, the last one in front', async () => {
     replies.take_open_paths = () => [A, B];
     const started = viewer.start();
@@ -382,6 +404,20 @@ describe('tabs', () => {
     expect(opens.length).toBe(2);
     expect(selected()).toEqual(['b.md']);
     expect(scrolled.filter((e) => e.closest('.page')).map((e) => e.id)).toEqual(['sec']);
+  });
+
+  it('reloads a tab whose first page arrived while hidden, if its file changed meanwhile', async () => {
+    await show(A);
+    void viewer.open(B);
+    handle(tabOf('a.md')).click();
+    await last(opens).done({ html: '<h1>old b</h1>' });
+    viewer.onDocumentChanged(2, B);
+    await settle();
+    expect(opens.length).toBe(2);
+    handle(tabOf('b.md')).click();
+    expect(last(opens)).toMatchObject({ tab: 2, path: B });
+    await last(opens).done({ html: '<h1>new b</h1>' });
+    expect(shown()).toBe('new b');
   });
 
   it('reloads a hidden tab only when it is shown again', async () => {
@@ -635,6 +671,51 @@ describe('input', () => {
 
 describe('printing', () => {
   const buttons = () => [shell.printButton.disabled, shell.exportButton.disabled];
+
+  it('holds back opening and switching tabs while printing, and opens what came meanwhile after', async () => {
+    replies.take_open_paths = () => [C];
+    await show(A);
+    await show(B);
+    viewer.setPrinting(true);
+    void viewer.open(A);
+    void viewer.openRequested();
+    viewer.openDropped(['D:\\d\\d.md']);
+    await settle();
+    handle(tabOf('a.md')).click();
+    tabOf('b.md').querySelector<HTMLElement>('.tab-close')!.click();
+    for (const key of [
+      { key: 'Tab', ctrlKey: true },
+      { key: 'Tab', ctrlKey: true, shiftKey: true },
+      { key: 'w', ctrlKey: true },
+      { key: 'o', ctrlKey: true },
+      { key: 'F5' },
+    ]) {
+      expect(press(key)).toBe(true);
+    }
+    await settle();
+    expect(selected()).toEqual(['b.md']);
+    expect(tabNames()).toEqual(['a.md', 'b.md']);
+    expect(opens.length).toBe(2);
+    expect(viewer.printed()).toMatchObject({ tab: 2, path: B });
+
+    viewer.setPrinting(false);
+    await settle();
+    // In the order asked; a later launch's files waited in the backend until now.
+    expect(opens.slice(2).map((o) => o.path)).toEqual(['D:\\d\\d.md', C]);
+    expect(called('take_open_paths').length).toBe(2);
+    expect(tabNames()).toEqual(['a.md', 'b.md', 'd.md', 'c.md']);
+    expect(selected()).toEqual(['c.md']);
+  });
+
+  it('lets a tab in the background close while printing', async () => {
+    await show(A);
+    await show(B);
+    viewer.setPrinting(true);
+    tabOf('a.md').querySelector<HTMLElement>('.tab-close')!.click();
+    expect(tabNames()).toEqual(['b.md']);
+    expect(viewer.printed()).toMatchObject({ tab: 2 });
+    viewer.setPrinting(false);
+  });
 
   it('offers printing of the tab on screen once it shows a document', async () => {
     expect(buttons()).toEqual([true, true]);

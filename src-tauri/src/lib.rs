@@ -74,6 +74,7 @@ pub fn run() {
             commands::open_settings_file,
             commands::take_open_paths,
             commands::close_tab,
+            commands::reset_tabs,
             commands::export_pdf,
         ])
         .run(tauri::generate_context!())

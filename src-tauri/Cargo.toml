@@ -39,6 +39,8 @@ markup5ever = "0.40"
 which = "8.0.7"
 tempfile = "3"
 mime_guess = "2"
+# Image URL tokens. Already in the build through Tauri.
+getrandom = "0.3"
 tokio = { version = "1", features = ["sync", "time"] }
 
 

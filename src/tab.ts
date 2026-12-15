@@ -228,9 +228,11 @@ export class Tab {
     if (this.request) {
       // Read it again: what is on the way may be the old content.
       void this.load(this.request);
+    } else if (!this.host.isCurrent(this)) {
+      // Also a first page that arrived while hidden: it is out of date already.
+      if (this.doc || this.arrived) this.changedWhileHidden = true;
     } else if (this.doc) {
-      if (!this.host.isCurrent(this)) this.changedWhileHidden = true;
-      else void this.load({ path: this.doc.path, place: { scrollY: 0 }, kind: 'changed' });
+      void this.load({ path: this.doc.path, place: { scrollY: 0 }, kind: 'changed' });
     }
   }
 
