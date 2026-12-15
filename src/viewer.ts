@@ -73,6 +73,11 @@ export class Viewer {
   private held: [path: string, fragment: string | undefined][] = [];
   /** A later launch left files while printing; the backend keeps them until then. */
   private requestHeld = false;
+  /**
+   * The backend has forgotten the tabs of an earlier page in this window.
+   * A file dropped or sent before then waits, or the reset would wipe its tab.
+   */
+  private started = false;
   private tabHost: TabHost;
 
   constructor(
@@ -110,14 +115,35 @@ export class Viewer {
     this.showTheme();
     // Tabs of an earlier page in this window (a reload) are gone.
     await this.attempt(this.host.invoke('reset_tabs'));
+    this.started = true;
+    // This takes whatever a later launch left meanwhile too.
+    this.requestHeld = false;
     const paths = (await this.host.invoke<string[]>('take_open_paths')) ?? [];
-    if (paths.length === 0 && this.tabs.length === 0) this.showEmpty(settings.recent_files);
-    await Promise.all(paths.map((path) => this.open(path)));
+    if (paths.length === 0 && this.held.length === 0) this.showEmpty(settings.recent_files);
+    await Promise.all([...paths.map((path) => this.open(path)), this.release()]);
+  }
+
+  /** Nothing may open a tab before the start or while printing. */
+  private get waiting(): boolean {
+    return this.printing || !this.started;
+  }
+
+  /** Opens what waited, once nothing holds it back. */
+  private async release(): Promise<void> {
+    if (this.waiting) return;
+    const held = this.held;
+    this.held = [];
+    const opening = held.map(([path, fragment]) => this.open(path, fragment));
+    if (this.requestHeld) {
+      this.requestHeld = false;
+      opening.push(this.openRequested());
+    }
+    await Promise.all(opening);
   }
 
   /** Opens the files the backend holds for this window: from the command line, or a later launch. */
   async openRequested(): Promise<void> {
-    if (this.printing) {
+    if (this.waiting) {
       this.requestHeld = true;
       return;
     }
@@ -129,7 +155,7 @@ export class Viewer {
 
   /** Shows `path` in its tab, opening one if no tab has it, and then goes to `fragment`. */
   open(path: string, fragment?: string): Promise<void> {
-    if (this.printing) {
+    if (this.waiting) {
       this.held.push([path, fragment]);
       return Promise.resolve();
     }
@@ -328,14 +354,7 @@ export class Viewer {
    */
   setPrinting(on: boolean): void {
     this.changeTheme(() => (this.printing = on));
-    if (on) return;
-    const held = this.held;
-    this.held = [];
-    for (const [path, fragment] of held) void this.open(path, fragment);
-    if (this.requestHeld) {
-      this.requestHeld = false;
-      void this.openRequested();
-    }
+    if (!on) void this.release();
   }
 
   /** Only the tab on screen is drawn again now; the others when they are shown. */

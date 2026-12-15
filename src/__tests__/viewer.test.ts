@@ -153,6 +153,38 @@ describe('start', () => {
     expect(fresh.empty.hidden).toBe(true);
   });
 
+  it('opens a file dropped before the backend forgot the earlier tabs only after it has', async () => {
+    const root = document.createElement('div');
+    document.body.replaceChildren(root);
+    const fresh = createShell(root);
+    const order: string[] = [];
+    let reset!: () => void;
+    const early = new Viewer(fresh, {
+      invoke: (async (cmd: string, args?: Record<string, unknown>) => {
+        order.push(cmd === 'open_document' ? `open ${args!.path}` : cmd);
+        if (cmd === 'get_settings') return settings;
+        if (cmd === 'take_open_paths') return [];
+        if (cmd === 'reset_tabs') return new Promise<void>((resolve) => (reset = resolve));
+        return new Promise(() => {});
+      }) as never,
+      openUrl: async () => {},
+      pickFile: async () => null,
+      setTitle: () => {},
+      prefersDark: () => false,
+      now: () => new Date(),
+    });
+    early.openDropped([A]);
+    void early.openRequested();
+    void early.start();
+    await settle();
+    expect(order).not.toContain(`open ${A}`);
+    expect(order).not.toContain('take_open_paths');
+    reset();
+    await settle();
+    expect(order.indexOf(`open ${A}`)).toBeGreaterThan(order.indexOf('reset_tabs'));
+    expect(early.tabs.map((t) => t.path)).toEqual([A]);
+  });
+
   it('tells the backend to forget the tabs of an earlier page', async () => {
     expect(called('reset_tabs')).toEqual([undefined]);
   });
