@@ -441,6 +441,14 @@ describe('renderers', () => {
     expect(svg.getAttribute('viewBox')).toBeTruthy();
   });
 
+  // WaveDrom paints a white sheet behind every drawing; the dark skin's white
+  // lines vanish on it.
+  it.each(['dark', 'light'] as const)('wavedrom draws on the page background in %s theme', async (theme) => {
+    const shadow = (await run('wavedrom', "{ signal: [ { name: 'clk', wave: 'p...' } ] }", theme)).firstElementChild!.shadowRoot!;
+    const white = [...shadow.querySelectorAll('rect')].filter((r) => /fill:\s*(white|#fff\b|#ffffff)/i.test(r.getAttribute('style') ?? ''));
+    expect(white).toEqual([]);
+  });
+
   // Its skin styles bare `text`, and `<use>` shapes need those rules unchanged.
   it('wavedrom styles stay inside its own drawing', async () => {
     const source = "{ signal: [ { name: ['style', {}, 'body { display: none }'], wave: 'p' } ] }";

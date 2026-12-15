@@ -49,7 +49,21 @@ function sanitized(markup: string): Element {
   const svg = new DOMParser().parseFromString(markup, 'text/html').body.firstElementChild;
   if (svg?.localName !== 'svg') throw new Error('WaveDrom 沒有輸出 SVG');
   clean(svg);
+  clearSheet(svg);
   return svg;
+}
+
+/**
+ * WaveDrom lays a white sheet under every drawing, whatever the skin, and the
+ * dark skin's white lines vanish on it. The page's own background shows
+ * through instead (white on paper, since printing draws in the light theme).
+ */
+function clearSheet(svg: Element): void {
+  for (const rect of svg.querySelectorAll('rect')) {
+    if (/fill:\s*(white|#fff\b|#ffffff)/i.test(rect.getAttribute('style') ?? '')) {
+      rect.setAttribute('style', (rect.getAttribute('style') ?? '').replace(/fill:\s*(white|#fff\b|#ffffff)/gi, 'fill:none'));
+    }
+  }
 }
 
 const render: Renderer = async (src, el, theme) => {
