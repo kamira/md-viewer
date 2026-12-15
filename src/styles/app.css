@@ -86,6 +86,7 @@ body {
   border-color: var(--border);
   color: var(--text);
 }
+.tab-handle { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .tab-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .app .tab-close {
   flex: none;

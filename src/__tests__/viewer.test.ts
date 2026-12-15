@@ -104,7 +104,11 @@ const called = (cmd: string) => calls.filter(([c]) => c === cmd).map(([, args]) 
 const tabEls = () => [...shell.tabRow.querySelectorAll<HTMLElement>('.tab')];
 const tabNames = () => tabEls().map((el) => el.querySelector('.tab-title')!.textContent);
 const tabOf = (name: string) => tabEls().find((el) => el.querySelector('.tab-title')!.textContent === name)!;
-const selected = () => tabEls().filter((el) => el.getAttribute('aria-selected') === 'true').map((el) => el.querySelector('.tab-title')!.textContent);
+const handle = (el: HTMLElement) => el.querySelector<HTMLElement>('[role="tab"]')!;
+const selected = () =>
+  tabEls()
+    .filter((el) => handle(el).getAttribute('aria-selected') === 'true')
+    .map((el) => el.querySelector('.tab-title')!.textContent);
 
 async function show(path: string, extra?: Partial<DocumentPayload>) {
   void viewer.open(path);
@@ -214,9 +218,12 @@ describe('tabs', () => {
     await show(B);
     expect(tabNames()).toEqual(['a.md', 'b.md']);
     expect(selected()).toEqual(['b.md']);
-    expect(tabOf('a.md').title).toBe(A);
+    expect(handle(tabOf('a.md')).title).toBe(A);
+    // The ✕ is beside the tab, not in it, so assistive technology reaches it.
+    expect(handle(tabOf('a.md')).querySelector('button')).toBeNull();
+    expect(tabOf('a.md').querySelector('.tab-close')!.getAttribute('aria-label')).toBe('關閉 a.md');
     const pageOfB = page();
-    tabOf('a.md').click();
+    handle(tabOf('a.md')).click();
     expect(shown()).toBe(A);
     expect(selected()).toEqual(['a.md']);
     expect(last(titles)).toBe('a.md — md-viewer');
@@ -251,7 +258,7 @@ describe('tabs', () => {
     await show(A);
     await show(B);
     await show(C);
-    tabOf('b.md').click();
+    handle(tabOf('b.md')).click();
     press({ key: 'w', ctrlKey: true });
     expect(tabNames()).toEqual(['a.md', 'c.md']);
     expect(shown()).toBe(C);
@@ -324,7 +331,7 @@ describe('tabs', () => {
     await settle();
     expect(shell.root.querySelector('#wrong')).toBeNull();
     expect(shell.statusDiagrams.textContent).toBe('圖表 0/1 完成');
-    tabOf('a.md').click();
+    handle(tabOf('a.md')).click();
     expect(shell.statusDiagrams.textContent).toBe('圖表 1/1 完成');
   });
 
@@ -340,7 +347,7 @@ describe('tabs', () => {
     expect(cur().toc).not.toBe(tocA);
     expect(tocA.hidden).toBe(true);
     expect(cur().toc.querySelector<HTMLElement>('.toc-item[data-id="c"]')!.closest<HTMLElement>('.toc-row')!.hidden).toBe(false);
-    tabOf('a.md').click();
+    handle(tabOf('a.md')).click();
     expect(tocA.hidden).toBe(false);
     expect(tocA.querySelector<HTMLElement>('.toc-item[data-id="c"]')!.closest<HTMLElement>('.toc-row')!.hidden).toBe(true);
   });
@@ -364,7 +371,7 @@ describe('tabs', () => {
   it('a link to a document already open switches to its tab and scrolls there', async () => {
     await show(A);
     await show(B, { html: '<h1>b</h1><h2 id="sec">s</h2>' });
-    tabOf('a.md').click();
+    handle(tabOf('a.md')).click();
     const scrolled: Element[] = [];
     Element.prototype.scrollIntoView = function () {
       scrolled.push(this);
@@ -383,7 +390,7 @@ describe('tabs', () => {
     viewer.onDocumentChanged(1, A);
     await settle();
     expect(opens.length).toBe(2);
-    tabOf('a.md').click();
+    handle(tabOf('a.md')).click();
     expect(last(opens)).toMatchObject({ tab: 1, path: A });
     await last(opens).done({ html: '<h1>new</h1>' });
     expect(shown()).toBe('new');
@@ -393,10 +400,10 @@ describe('tabs', () => {
   it('shows a page that arrived while its tab was hidden when it is shown', async () => {
     await show(A);
     void viewer.open(B);
-    tabOf('a.md').click();
+    handle(tabOf('a.md')).click();
     await last(opens).done({ html: '<h1>b</h1>' });
     expect(shown()).toBe(A);
-    tabOf('b.md').click();
+    handle(tabOf('b.md')).click();
     expect(shown()).toBe('b');
     expect(last(titles)).toBe('b.md — md-viewer');
   });
@@ -416,7 +423,7 @@ describe('tabs', () => {
     };
     await show(A);
     await show(B);
-    tabOf('a.md').click();
+    handle(tabOf('a.md')).click();
     expect(seen).toContain(tabOf('a.md'));
   });
 });
@@ -583,7 +590,7 @@ describe('theme', () => {
     shell.themeButton.click();
     await settle();
     expect(mermaid.themes).toEqual(['default']);
-    tabOf('a.md').click();
+    handle(tabOf('a.md')).click();
     await vi.waitFor(() => expect(mermaid.themes).toEqual(['default', 'dark']));
   });
 });
@@ -639,7 +646,7 @@ describe('printing', () => {
     expect(viewer.printed()).toBeUndefined();
     await last(opens).done();
     expect(viewer.printed()).toEqual({ tab: 2, path: B, page: page() });
-    tabOf('a.md').click();
+    handle(tabOf('a.md')).click();
     expect(viewer.printed()).toMatchObject({ tab: 1, path: A });
   });
 
@@ -827,13 +834,13 @@ describe('contents and section history', () => {
     // A link to another document goes into no history.
     expect([shell.back.disabled, shell.forward.disabled]).toEqual([true, true]);
     item('s1').click();
-    tabOf('a.md').click();
+    handle(tabOf('a.md')).click();
     expect(top()).toBe(800);
     shell.back.click();
     shell.back.click();
     expect(top()).toBe(0);
     expect([shell.back.disabled, shell.forward.disabled]).toEqual([true, false]);
-    tabOf('b.md').click();
+    handle(tabOf('b.md')).click();
     expect(top()).toBe(500);
     expect([shell.back.disabled, shell.forward.disabled]).toEqual([false, true]);
   });

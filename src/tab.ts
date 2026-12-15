@@ -65,8 +65,10 @@ const node = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string):
 };
 
 export class Tab {
-  /** The tab in the tab row. */
+  /** The tab in the tab row: the tab itself and its ✕ beside it. */
   readonly button: HTMLElement;
+  /** The part with `role="tab"`; the ✕ stays outside it, or assistive technology could not reach it. */
+  private readonly handle: HTMLElement;
   /** The part that scrolls. */
   readonly scroller: HTMLElement;
   /** Holds the rendered page, and nothing of the application's. */
@@ -110,21 +112,24 @@ export class Tab {
     onClose: () => void,
   ) {
     this.button = node('div', 'tab');
-    this.button.setAttribute('role', 'tab');
-    this.button.tabIndex = -1;
+    this.button.setAttribute('role', 'presentation');
+    this.handle = node('div', 'tab-handle');
+    this.handle.setAttribute('role', 'tab');
+    this.handle.tabIndex = -1;
     this.label = node('span', 'tab-title');
     const spinner = node('span', 'tab-spinner');
     spinner.setAttribute('aria-hidden', 'true');
+    this.handle.append(spinner, this.label);
     this.close = node('button', 'tab-close');
     this.close.type = 'button';
     this.close.textContent = '✕';
     this.close.tabIndex = -1;
-    this.button.append(spinner, this.label, this.close);
+    this.button.append(this.handle, this.close);
     this.close.addEventListener('click', (event) => {
       event.stopPropagation();
       onClose();
     });
-    this.button.addEventListener('click', onSelect);
+    this.handle.addEventListener('click', onSelect);
     // A middle click would start the webview's autoscroll.
     this.button.addEventListener('mousedown', (event) => {
       if (event.button === 1) event.preventDefault();
@@ -132,7 +137,7 @@ export class Tab {
     this.button.addEventListener('auxclick', (event) => {
       if (event.button === 1) onClose();
     });
-    this.button.addEventListener('keydown', (event) => {
+    this.handle.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
         onSelect();
@@ -166,8 +171,8 @@ export class Tab {
   show(): void {
     this.scroller.hidden = this.toc.hidden = false;
     this.scroller.scrollTop = this.keptScroll;
-    this.button.setAttribute('aria-selected', 'true');
-    this.button.tabIndex = 0;
+    this.handle.setAttribute('aria-selected', 'true');
+    this.handle.tabIndex = 0;
     this.button.classList.add('current');
     this.button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     const arrived = this.arrived;
@@ -183,8 +188,8 @@ export class Tab {
   hide(): void {
     this.keptScroll = this.scroller.scrollTop;
     this.scroller.hidden = this.toc.hidden = true;
-    this.button.setAttribute('aria-selected', 'false');
-    this.button.tabIndex = -1;
+    this.handle.setAttribute('aria-selected', 'false');
+    this.handle.tabIndex = -1;
     this.button.classList.remove('current');
   }
 
@@ -437,10 +442,10 @@ export class Tab {
 
   private paintButton(): void {
     this.label.textContent = this.title;
-    this.button.title = this.path;
+    this.handle.title = this.path;
     this.close.setAttribute('aria-label', `關閉 ${this.title}`);
     this.button.classList.toggle('loading', this.loading);
-    this.button.setAttribute('aria-busy', String(this.loading));
+    this.handle.setAttribute('aria-busy', String(this.loading));
   }
 
   private countDiagrams(): void {
