@@ -1059,6 +1059,14 @@ describe('menu bar', () => {
     expect(shell.empty.textContent).not.toContain('recent.md');
   });
 
+  it('the empty screen shows a recent file as the menu does: name, folder, whole path as tooltip and name', async () => {
+    const button = shell.empty.querySelector<HTMLElement>('li button')!;
+    expect(button.querySelector('.recent-name')!.textContent).toBe('recent.md');
+    expect(button.querySelector('.recent-folder')!.textContent).toBe('D:\\d');
+    expect(button.title).toBe('D:\\d\\recent.md');
+    expect(button.getAttribute('aria-label')).toBe('D:\\d\\recent.md');
+  });
+
   it('the empty screen opens recent files the same way', async () => {
     replies.check_recent = () => false;
     shell.empty.querySelector<HTMLElement>('li button')!.click();

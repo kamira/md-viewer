@@ -2,6 +2,7 @@
 // toolbar, tab row, contents, status bar, the empty screen and short notices.
 
 import { t } from '../i18n';
+import { pathLabel } from './pathLabel';
 
 export interface Shell {
   root: HTMLElement;
@@ -134,7 +135,20 @@ export function showEmpty(shell: Shell, recent: string[], open: (path: string) =
       const item = document.createElement('li');
       const button = document.createElement('button');
       button.type = 'button';
-      button.textContent = path;
+      // The file name in full, then its folder shortened; the whole path as tooltip and name.
+      const { name, folder } = pathLabel(path);
+      const nameNode = document.createElement('span');
+      nameNode.className = 'recent-name';
+      nameNode.textContent = name;
+      button.append(nameNode);
+      if (folder) {
+        const folderNode = document.createElement('span');
+        folderNode.className = 'recent-folder';
+        folderNode.textContent = folder;
+        button.append(folderNode);
+      }
+      button.title = path;
+      button.setAttribute('aria-label', path);
       button.addEventListener('click', () => open(path));
       item.append(button);
       return item;

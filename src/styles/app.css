@@ -181,6 +181,8 @@ body {
 .empty-hint { font-size: 22px; color: var(--muted); }
 .empty ul { list-style: none; padding: 0; max-width: 100%; }
 .app .empty li button { color: var(--accent); overflow-wrap: anywhere; text-align: left; }
+/* As in the menu: the file name, then its folder, dimmer. */
+.recent-folder { margin-left: 12px; color: var(--muted); font-size: 12px; }
 
 .app > .status {
   display: flex;
