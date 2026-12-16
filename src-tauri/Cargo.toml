@@ -1,6 +1,6 @@
 [package]
 name = "md_viewer"
-version = "0.2.2"
+version = "0.2.3"
 description = "Read-only Markdown viewer"
 license = "MIT"
 authors = ["md-viewer contributors"]
