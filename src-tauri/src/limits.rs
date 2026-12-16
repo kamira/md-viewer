@@ -7,6 +7,34 @@
 /// text instead.
 pub const MAX_NESTING: usize = 500;
 
+/// How many more elements than bytes the document's HTML may make. Every tag
+/// takes at least three bytes, so only the parser copying elements over and
+/// over (reopening formatting elements that an outer end tag closed) can make
+/// more elements than the HTML has bytes; a few kilobytes of that make tens of
+/// megabytes for the sanitizer. Such a document is offered as plain text too.
+pub const EXTRA_ELEMENTS: usize = 10_000;
+
+/// The most elements `html_len` bytes of HTML may make.
+pub fn max_elements(html_len: usize) -> usize {
+    html_len.saturating_add(EXTRA_ELEMENTS)
+}
+
+/// The sanitizer's work for an element grows with the depth it is opened at.
+/// The depths of all the elements together may come to this much per byte of
+/// HTML, and [`EXTRA_DEPTHS`] more: ordinary documents stay far below it (a
+/// megabyte of them nesting ten deep comes to about three per byte), while
+/// elements copied again and again hundreds deep go past it within a few
+/// kilobytes.
+pub const DEPTHS_PER_BYTE: usize = 64;
+pub const EXTRA_DEPTHS: usize = 1_000_000;
+
+/// The most the depths of all elements of `html_len` bytes of HTML may add up to.
+pub fn max_depths(html_len: usize) -> usize {
+    html_len
+        .saturating_mul(DEPTHS_PER_BYTE)
+        .saturating_add(EXTRA_DEPTHS)
+}
+
 /// The largest image file loaded without the user asking for it.
 pub const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
 
