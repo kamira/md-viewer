@@ -84,7 +84,7 @@ mod tests {
             doc_dir: dir.path().to_path_buf(),
             image_url_base: String::new(),
         };
-        assert_eq!(render(&text, &ctx).toc[0].text, "T");
+        assert_eq!(render(&text, &ctx).unwrap().toc[0].text, "T");
     }
 
     #[test]

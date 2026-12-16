@@ -15,6 +15,13 @@ pub enum AppError {
     ExportOutdated,
     /// The tab showed another document by the time the consent arrived.
     TikzOutdated,
+    /// The tab showed another document by the time the user's request for an
+    /// image or a diagram arrived.
+    Outdated,
+    /// The document nests too deeply to render; the page may show its text.
+    TooDeep {
+        depth: usize,
+    },
     SettingsNotSaved {
         detail: String,
     },
@@ -79,6 +86,10 @@ mod tests {
                 json!({ "code": "cannotRead", "detail": "denied" }),
             ),
             (AppError::TabClosed, json!({ "code": "tabClosed" })),
+            (
+                AppError::TooDeep { depth: 600 },
+                json!({ "code": "tooDeep", "depth": 600 }),
+            ),
             (AppError::Unsupported, json!({ "code": "unsupported" })),
         ];
         for (error, expected) in cases {

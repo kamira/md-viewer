@@ -18,9 +18,10 @@ use crate::diagrams::{DiagramEnv, DiagramError, render_job};
 use crate::document::{read_markdown, word_count};
 use crate::error::AppError;
 use crate::files::{self, Action};
-use crate::images;
+use crate::images::{self, BlockedImage, Image, Load as ImageLoad};
+use crate::limits::MAX_DIAGRAM_BYTES;
 use crate::pdf;
-use crate::render::{DiagramJob, DiagramKind, RenderCtx, TocEntry, render};
+use crate::render::{DiagramJob, DiagramKind, RenderCtx, TocEntry, TooDeep, render, render_plain};
 use crate::settings::{self, Language, Settings, Theme};
 use crate::watch::{self, WatchHandle};
 
@@ -86,8 +87,17 @@ pub struct OpenDoc {
     pub token: String,
     pub path: PathBuf,
     pub jobs: Vec<DiagramJob>,
-    pub images: Vec<PathBuf>,
+    pub images: Vec<Image>,
+    /// The large diagrams the user asked to draw.
+    pub released: HashSet<String>,
     pub watcher: Option<WatchHandle>,
+}
+
+impl OpenDoc {
+    /// Whether the job may be drawn: it is small, or the user asked for it.
+    fn may_draw(&self, job: &DiagramJob) -> bool {
+        !job.large() || self.released.contains(&job.id)
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -331,13 +341,59 @@ impl AppState {
         }
     }
 
-    /// The image file an `mdimg` URL path of the window names: the tab comes
-    /// first in the path, and only that tab's list is read.
-    pub fn image(&self, label: &str, uri_path: &str) -> Option<PathBuf> {
+    /// The image an `mdimg` URL path of the window names: the tab comes first
+    /// in the path, and only that tab's list is read. One held back is not
+    /// given.
+    pub fn image(&self, label: &str, uri_path: &str) -> Option<Image> {
         let (tab, rest) = images::split_tab(uri_path)?;
         let tabs = lock(&self.tabs);
         let doc = tabs.get(&key(label, tab))?.doc.as_ref()?;
         images::lookup(&doc.images, &doc.token, rest).cloned()
+    }
+
+    /// The user asked for an image that was held back. `version` says which
+    /// document they were looking at.
+    pub fn allow_image(&self, tab: &TabKey, version: u64, index: usize) -> Result<(), AppError> {
+        let mut tabs = lock(&self.tabs);
+        let doc = tabs
+            .get_mut(tab)
+            .and_then(|t| t.doc.as_mut())
+            .ok_or(AppError::NoDocument)?;
+        if doc.version != version {
+            return Err(AppError::Outdated);
+        }
+        let image = doc.images.get_mut(index).ok_or(AppError::Outdated)?;
+        if matches!(image.load, ImageLoad::Blocked(_)) {
+            image.load = ImageLoad::UserAllowed;
+        }
+        Ok(())
+    }
+
+    /// The user asked for a large diagram: returns its job to draw, if there
+    /// is one by that id that waited for them.
+    pub fn release_diagram(
+        &self,
+        tab: &TabKey,
+        version: u64,
+        id: &str,
+    ) -> Result<Option<DiagramJob>, AppError> {
+        let mut tabs = lock(&self.tabs);
+        let doc = tabs
+            .get_mut(tab)
+            .and_then(|t| t.doc.as_mut())
+            .ok_or(AppError::NoDocument)?;
+        if doc.version != version {
+            return Err(AppError::Outdated);
+        }
+        let Some(job) = doc.jobs.iter().find(|job| job.id == id && job.large()) else {
+            return Ok(None);
+        };
+        let job = job.clone();
+        // Asked once; a second click finds it drawn or on its way.
+        if !doc.released.insert(job.id.clone()) {
+            return Ok(None);
+        }
+        Ok(Some(job))
     }
 
     /// Forgets the tab, which also stops watching its file, for good.
@@ -387,10 +443,11 @@ impl AppState {
             if doc.version != version || doc.path != path {
                 return Err(AppError::TikzOutdated);
             }
+            // A large one waits until the user asks for it.
             let jobs: Vec<DiagramJob> = doc
                 .jobs
                 .iter()
-                .filter(|job| matches!(job.kind, DiagramKind::Tikz))
+                .filter(|job| matches!(job.kind, DiagramKind::Tikz) && doc.may_draw(job))
                 .cloned()
                 .collect();
             if !always {
@@ -481,13 +538,17 @@ struct DocumentChanged {
     path: String,
 }
 
+/// The document's page: rendered, or with `plain` its text as it is. A document
+/// that nests too deeply fails with `tooDeep`, and the page offers its text.
 #[tauri::command]
 pub async fn open_document(
     window: WebviewWindow,
     state: State<'_, AppState>,
     tab: u64,
     path: String,
+    plain: Option<bool>,
 ) -> Result<DocumentPayload, AppError> {
+    let plain = plain.unwrap_or(false);
     // Not `canonicalize`: its `\\?\` paths confuse the external tools.
     let path = std::path::absolute(&path).map_err(|e| AppError::CannotRead {
         detail: e.to_string(),
@@ -525,7 +586,12 @@ pub async fn open_document(
             doc_dir: file.parent().map(Path::to_path_buf).unwrap_or_default(),
             image_url_base,
         };
-        Ok::<_, AppError>((render(&text, &ctx), word_count(&text)))
+        let rendered = if plain {
+            render_plain(&text)
+        } else {
+            render(&text, &ctx).map_err(|TooDeep { depth }| AppError::TooDeep { depth })?
+        };
+        Ok::<_, AppError>((rendered, word_count(&text)))
     })
     .await
     .map_err(|e| AppError::CannotShow {
@@ -539,12 +605,15 @@ pub async fn open_document(
     let payload = DocumentPayload {
         path: shown.clone(),
         title: title.clone(),
+        blocked_images: rendered.blocked_images(),
         html: rendered.html,
         toc: rendered.toc,
         version,
         frontend_diagrams: rendered.frontend_diagrams,
         backend_diagrams: rendered.jobs.len(),
         word_count: words,
+        plain,
+        diagram_limit: MAX_DIAGRAM_BYTES,
     };
 
     // A superseded open changes nothing; the frontend drops its older version.
@@ -556,11 +625,14 @@ pub async fn open_document(
             path: path.clone(),
             jobs: rendered.jobs.clone(),
             images: rendered.images,
+            released: HashSet::new(),
             watcher,
         },
     );
     if current {
-        send_diagrams(window.app_handle(), &tab_key, version, &path, rendered.jobs);
+        // A large diagram waits until the user asks for it.
+        let jobs = rendered.jobs.into_iter().filter(|j| !j.large()).collect();
+        send_diagrams(window.app_handle(), &tab_key, version, &path, jobs);
         // It does not keep the document from being shown.
         if let Err(e) = state.settings.modify(|s| settings::push_recent(s, &shown)) {
             eprintln!("cannot save the recent files: {e}");
@@ -583,6 +655,35 @@ pub fn allow_tikz(
     let path = PathBuf::from(path);
     let jobs = state.allow_tikz(&tab, &path, version, always)?;
     send_diagrams(window.app_handle(), &tab, version, &path, jobs);
+    Ok(())
+}
+
+/// Loads an image of the tab's document that was held back for its size.
+#[tauri::command]
+pub fn allow_image(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    tab: u64,
+    version: u64,
+    index: usize,
+) -> Result<(), AppError> {
+    state.allow_image(&key(window.label(), tab), version, index)
+}
+
+/// Draws a diagram of the tab's document that waited for its size.
+#[tauri::command]
+pub fn draw_large_diagram(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    tab: u64,
+    version: u64,
+    id: String,
+) -> Result<(), AppError> {
+    let tab = key(window.label(), tab);
+    if let Some(job) = state.release_diagram(&tab, version, &id)? {
+        let path = state.shown_path(&tab).ok_or(AppError::NoDocument)?;
+        send_diagrams(window.app_handle(), &tab, version, &path, vec![job]);
+    }
     Ok(())
 }
 
@@ -680,6 +781,12 @@ pub struct DocumentPayload {
     pub frontend_diagrams: usize,
     pub backend_diagrams: usize,
     pub word_count: usize,
+    /// The images the page shows a placeholder for.
+    pub blocked_images: Vec<BlockedImage>,
+    /// The page is the document's text as it is.
+    pub plain: bool,
+    /// The largest diagram source the page draws before the user asks.
+    pub diagram_limit: usize,
 }
 
 /// Where the link `href` in the document `from` leads.
@@ -874,9 +981,18 @@ mod tests {
             token: version.to_string(),
             path: path.into(),
             jobs,
-            images: vec![image.into()],
+            images: vec![Image {
+                path: image.into(),
+                bytes: 1,
+                load: ImageLoad::Yes,
+            }],
+            released: HashSet::new(),
             watcher: None,
         }
+    }
+
+    fn image_path(state: &AppState, label: &str, uri_path: &str) -> Option<PathBuf> {
+        state.image(label, uri_path).map(|image| image.path)
     }
 
     const T1: u64 = 1;
@@ -938,7 +1054,7 @@ mod tests {
         assert!(state.commit(&tab(T1), doc(fast, "new.md", vec![], "new.png")));
         assert!(!state.commit(&tab(T1), doc(slow, "old.md", vec![], "old.png")));
         assert_eq!(
-            state.image("main", &format!("/{T1}/{fast}/0")),
+            image_path(&state, "main", &format!("/{T1}/{fast}/0")),
             Some(PathBuf::from("new.png"))
         );
     }
@@ -951,23 +1067,23 @@ mod tests {
         let vb = state.begin(&tab(T2)).unwrap();
         state.commit(&tab(T2), doc(vb, "b.md", vec![], "b.png"));
         assert_eq!(
-            state.image("main", &format!("/1/{va}/0")),
+            image_path(&state, "main", &format!("/1/{va}/0")),
             Some(PathBuf::from("a.png"))
         );
         assert_eq!(
-            state.image("main", &format!("/2/{vb}/0")),
+            image_path(&state, "main", &format!("/2/{vb}/0")),
             Some(PathBuf::from("b.png"))
         );
         // Tab 2 asking with tab 1's version still gets only its own list.
         assert_ne!(
-            state.image("main", &format!("/2/{va}/0")),
+            image_path(&state, "main", &format!("/2/{va}/0")),
             Some(PathBuf::from("a.png"))
         );
-        assert_eq!(state.image("other", &format!("/1/{va}/0")), None);
-        assert_eq!(state.image("main", "/3/1/0"), None);
+        assert_eq!(image_path(&state, "other", &format!("/1/{va}/0")), None);
+        assert_eq!(image_path(&state, "main", "/3/1/0"), None);
         // No tab, no image.
-        assert_eq!(state.image("main", "/0"), None);
-        assert_eq!(state.image("main", "/x/1/0"), None);
+        assert_eq!(image_path(&state, "main", "/0"), None);
+        assert_eq!(image_path(&state, "main", "/x/1/0"), None);
     }
 
     /// What a document's own text can put in an image URL: it knows the tab
@@ -991,10 +1107,10 @@ mod tests {
             format!("/1/{}/0", token.to_uppercase()),
             format!("/1/{}/0", &token[..31]),
         ] {
-            assert_eq!(state.image("main", &path), None, "{path}");
+            assert_eq!(image_path(&state, "main", &path), None, "{path}");
         }
         assert_eq!(
-            state.image("main", &format!("/1/{token}/0")),
+            image_path(&state, "main", &format!("/1/{token}/0")),
             Some(PathBuf::from("a.png"))
         );
     }
@@ -1014,11 +1130,11 @@ mod tests {
         state.note_exported(&tab(T1), Path::new("D:/d/a.pdf"));
         state.close_tab(&tab(T1));
         let s = Settings::default();
-        assert_eq!(state.image("main", &format!("/1/{v1}/0")), None);
+        assert_eq!(image_path(&state, "main", &format!("/1/{v1}/0")), None);
         assert!(!state.linked(&tab(T1), Path::new("D:/d/a.pdf")));
         assert!(!state.tikz_allowed(&tab(T1), &s, Path::new("a.md")));
         assert!(state.tikz_allowed(&tab(T2), &s, Path::new("a.md")));
-        assert!(state.image("main", &format!("/2/{v2}/0")).is_some());
+        assert!(image_path(&state, "main", &format!("/2/{v2}/0")).is_some());
     }
 
     #[test]
@@ -1027,7 +1143,7 @@ mod tests {
         let v = state.begin(&tab(T1)).unwrap();
         state.close_tab(&tab(T1));
         assert!(!state.commit(&tab(T1), doc(v, "a.md", vec![], "a.png")));
-        assert_eq!(state.image("main", &format!("/1/{v}/0")), None);
+        assert_eq!(image_path(&state, "main", &format!("/1/{v}/0")), None);
     }
 
     // An open that starts after its tab was closed, or names a closed tab.
@@ -1048,10 +1164,10 @@ mod tests {
         open(&state, &key("other", T1), "b.md", vec![]);
         state.close_tab(&tab(T2));
         state.reset_window("main");
-        assert_eq!(state.image("main", &format!("/1/{v}/0")), None);
+        assert_eq!(image_path(&state, "main", &format!("/1/{v}/0")), None);
         assert!(state.begin(&tab(T1)).is_some());
         assert!(state.begin(&tab(T2)).is_some());
-        assert!(state.image("other", "/1/2/0").is_some());
+        assert!(image_path(&state, "other", "/1/2/0").is_some());
     }
 
     #[test]
@@ -1061,9 +1177,9 @@ mod tests {
         let v2 = open(&state, &tab(T2), "b.md", vec![]);
         let other = open(&state, &key("other", T1), "c.md", vec![]);
         state.remove_window("main");
-        assert_eq!(state.image("main", &format!("/1/{v1}/0")), None);
-        assert_eq!(state.image("main", &format!("/2/{v2}/0")), None);
-        assert!(state.image("other", &format!("/1/{other}/0")).is_some());
+        assert_eq!(image_path(&state, "main", &format!("/1/{v1}/0")), None);
+        assert_eq!(image_path(&state, "main", &format!("/2/{v2}/0")), None);
+        assert!(image_path(&state, "other", &format!("/1/{other}/0")).is_some());
     }
 
     #[test]
@@ -1113,6 +1229,91 @@ mod tests {
             state
                 .allow_tikz(&tab(T2), Path::new("a.md"), other, false)
                 .is_ok()
+        );
+    }
+
+    fn large(id: &str, kind: DiagramKind) -> DiagramJob {
+        job(id, kind, &"x".repeat(MAX_DIAGRAM_BYTES + 1))
+    }
+
+    #[test]
+    fn a_large_diagram_is_drawn_once_the_user_asks() {
+        let state = state();
+        let jobs = vec![
+            job("dg-0", DiagramKind::Pikchr, "box"),
+            large("dg-1", DiagramKind::Pikchr),
+        ];
+        let version = open(&state, &tab(T1), "a.md", jobs);
+        // Not for another version, nor a small or unknown job.
+        assert_eq!(
+            state.release_diagram(&tab(T1), version + 1, "dg-1"),
+            Err(AppError::Outdated)
+        );
+        assert_eq!(state.release_diagram(&tab(T1), version, "dg-0"), Ok(None));
+        assert_eq!(state.release_diagram(&tab(T1), version, "dg-9"), Ok(None));
+        assert_eq!(
+            state.release_diagram(&tab(T2), version, "dg-1"),
+            Err(AppError::NoDocument)
+        );
+        let released = state.release_diagram(&tab(T1), version, "dg-1").unwrap();
+        assert_eq!(released.map(|j| j.id), Some("dg-1".to_string()));
+        // Asked once is enough.
+        assert_eq!(state.release_diagram(&tab(T1), version, "dg-1"), Ok(None));
+    }
+
+    #[test]
+    fn allowing_tikz_leaves_a_large_one_until_the_user_asks() {
+        let state = state();
+        let jobs = vec![
+            job("dg-0", DiagramKind::Tikz, r"\draw (0,0)--(1,1);"),
+            large("dg-1", DiagramKind::Tikz),
+        ];
+        let version = open(&state, &tab(T1), "a.md", jobs);
+        let ids = |jobs: Vec<DiagramJob>| jobs.into_iter().map(|j| j.id).collect::<Vec<_>>();
+        let allowed = state.allow_tikz(&tab(T1), Path::new("a.md"), version, false);
+        assert_eq!(ids(allowed.unwrap()), ["dg-0"]);
+        state.release_diagram(&tab(T1), version, "dg-1").unwrap();
+        let allowed = state.allow_tikz(&tab(T1), Path::new("a.md"), version, false);
+        assert_eq!(ids(allowed.unwrap()), ["dg-0", "dg-1"]);
+    }
+
+    #[test]
+    fn a_held_back_image_is_served_once_the_user_asks() {
+        let state = state();
+        let version = state.begin(&tab(T1)).unwrap();
+        let mut d = doc(version, "a.md", vec![], "big.png");
+        d.images[0].load = ImageLoad::Blocked(images::Blocked::TooLarge);
+        state.commit(&tab(T1), d);
+        let url = format!("/{T1}/{version}/0");
+        assert_eq!(image_path(&state, "main", &url), None);
+        // Only for the document on screen, and an image it has.
+        assert_eq!(
+            state.allow_image(&tab(T1), version + 1, 0),
+            Err(AppError::Outdated)
+        );
+        assert_eq!(
+            state.allow_image(&tab(T1), version, 1),
+            Err(AppError::Outdated)
+        );
+        assert_eq!(
+            state.allow_image(&tab(T2), version, 0),
+            Err(AppError::NoDocument)
+        );
+        assert_eq!(image_path(&state, "main", &url), None);
+
+        state.allow_image(&tab(T1), version, 0).unwrap();
+        let image = state.image("main", &url).unwrap();
+        assert_eq!(image.path, PathBuf::from("big.png"));
+        // Of any size: the user asked for it.
+        assert_eq!(image.load, ImageLoad::UserAllowed);
+        // A new open holds it back again.
+        let again = state.begin(&tab(T1)).unwrap();
+        let mut d = doc(again, "a.md", vec![], "big.png");
+        d.images[0].load = ImageLoad::Blocked(images::Blocked::TooLarge);
+        state.commit(&tab(T1), d);
+        assert_eq!(
+            image_path(&state, "main", &format!("/{T1}/{again}/0")),
+            None
         );
     }
 

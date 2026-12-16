@@ -5,6 +5,7 @@ import type { InvokeArgs } from '@tauri-apps/api/core';
 import {
   applyBackendResult,
   bufferBackendResult,
+  drawLargeDiagram,
   flushBuffered,
   redrawFrontendDiagrams,
   relabelDiagrams,
@@ -14,6 +15,7 @@ import {
   type Theme,
 } from './diagrams';
 import { errorText, t } from './i18n';
+import { holdBackImages, relabelImages, type BlockedImage } from './images';
 import { fileName, History, type Entry } from './nav';
 import {
   activeHeadingId,
@@ -35,6 +37,12 @@ export interface DocumentPayload {
   frontendDiagrams: number;
   backendDiagrams: number;
   wordCount: number;
+  /** The images shown as a note until the user asks for them. */
+  blockedImages?: BlockedImage[];
+  /** The page is the document's text as it is: it nests too deeply to render. */
+  plain?: boolean;
+  /** The largest diagram source drawn without asking, in bytes. */
+  diagramLimit?: number;
 }
 
 /** What a tab needs from the window. */
@@ -48,6 +56,8 @@ export interface TabHost {
   toast(message: string): void;
   /** The tab's first document could not be shown: it has nothing to show. */
   failed(tab: Tab): void;
+  /** The document nests `depth` deep: true to show its text, false to leave it. */
+  askTooDeep(tab: Tab, depth: number): Promise<boolean>;
 }
 
 /** Where on a page to be: at a heading, or else at a scroll position. */
@@ -59,6 +69,15 @@ interface Request {
   place: Place;
   /** `open` starts the tab's history, the others read the same document again. */
   kind: 'open' | 'reload' | 'changed';
+  /** The document's text as it is, not rendered. */
+  plain?: boolean;
+}
+
+/** The depth in a backend `tooDeep` failure. */
+function tooDeepDepth(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const { code, depth } = error as { code?: unknown; depth?: unknown };
+  return code === 'tooDeep' && typeof depth === 'number' ? depth : undefined;
 }
 
 /** What the status bar says for a tab, kept as data so it can be said in another language. */
@@ -244,6 +263,7 @@ export class Tab {
     this.paintButton();
     relabelToc(this.toc);
     relabelDiagrams(this.page);
+    relabelImages(this.page);
   }
 
   /** Draws the diagrams again if the theme changed since they were drawn. */
@@ -262,7 +282,7 @@ export class Tab {
 
   reload(): Promise<void> {
     if (!this.doc) return Promise.resolve();
-    return this.load(this.request ?? { path: this.doc.path, place: { scrollY: 0 }, kind: 'reload' });
+    return this.load(this.request ?? { path: this.doc.path, place: { scrollY: 0 }, kind: 'reload', plain: this.doc.plain });
   }
 
   /** The tab's file changed on disk. */
@@ -275,7 +295,7 @@ export class Tab {
       // Also a first page that arrived while hidden: it is out of date already.
       if (this.doc || this.arrived) this.changedWhileHidden = true;
     } else if (this.doc) {
-      void this.load({ path: this.doc.path, place: { scrollY: 0 }, kind: 'changed' });
+      void this.load({ path: this.doc.path, place: { scrollY: 0 }, kind: 'changed', plain: this.doc.plain });
     }
   }
 
@@ -286,9 +306,13 @@ export class Tab {
     this.paintButton();
     let payload: DocumentPayload;
     try {
-      payload = await this.host.invoke<DocumentPayload>('open_document', { tab: this.id, path: request.path });
+      const args = { tab: this.id, path: request.path, ...(request.plain ? { plain: true } : {}) };
+      payload = await this.host.invoke<DocumentPayload>('open_document', args);
     } catch (error) {
-      if (id === this.latest && !this.closed) this.failed(request, error);
+      if (id !== this.latest || this.closed) return;
+      const depth = tooDeepDepth(error);
+      if (depth !== undefined && !request.plain) void this.tooDeep(request, depth, id);
+      else this.failed(request, error);
       return;
     }
     if (this.closed || id !== this.latest || (this.doc && payload.version < this.doc.version)) return;
@@ -297,6 +321,18 @@ export class Tab {
     this.paintButton();
     if (this.host.isCurrent(this)) await this.render(payload, request);
     else this.arrived = { payload, request };
+  }
+
+  /** The document nests too deeply to render: its text, or nothing, as the user says. */
+  private async tooDeep(request: Request, depth: number, id: number): Promise<void> {
+    this.request = undefined;
+    this.paintButton();
+    const plain = await this.host.askTooDeep(this, depth);
+    // Another read, or closing the tab, settled it meanwhile.
+    if (this.closed || id !== this.latest || this.request) return;
+    if (plain) void this.load({ ...request, plain: true });
+    // A new tab that shows nothing goes; a page already shown stays as it was.
+    else if (!this.doc && request.kind === 'open') this.host.failed(this);
   }
 
   private failed(request: Request, error: unknown): void {
@@ -309,7 +345,7 @@ export class Tab {
       // Also puts the backend back on the page that is on screen.
       const kind = this.stale ? 'changed' : 'reload';
       this.stale = this.overtaken = false;
-      void this.load({ path: this.doc.path, place: { scrollY: 0 }, kind });
+      void this.load({ path: this.doc.path, place: { scrollY: 0 }, kind, plain: this.doc.plain });
     }
   }
 
@@ -324,8 +360,13 @@ export class Tab {
 
     const theme = this.host.theme();
     this.drawnTheme = theme;
-    this.page.innerHTML = payload.html; // Sanitized by the backend.
-    const drawings = renderFrontendDiagrams(this.page, theme);
+    // Sanitized by the backend. Parsed in a template, where no image loads
+    // yet, so that a held-back one is never asked for.
+    const template = document.createElement('template');
+    template.innerHTML = payload.html;
+    holdBackImages(template.content, payload.blockedImages ?? [], (index) => this.allowImage(payload, index));
+    this.page.replaceChildren(template.content);
+    const drawings = renderFrontendDiagrams(this.page, theme, undefined, payload.diagramLimit);
     const math = renderMath(this.page);
     flushBuffered(this.page, payload.version, this.early);
 
@@ -459,6 +500,37 @@ export class Tab {
     else applyBackendResult(this.page, version, msg);
   }
 
+  /** The user asked for an image held back for its size; true once it may load. */
+  private async allowImage(payload: DocumentPayload, index: number): Promise<boolean> {
+    if (this.doc !== payload) return false;
+    try {
+      await this.host.invoke('allow_image', { tab: this.id, version: payload.version, index });
+      return this.doc === payload;
+    } catch (error) {
+      this.host.toast(errorText(error));
+      return false;
+    }
+  }
+
+  /** The user asked to draw `el`, a diagram that waited for its size. */
+  async drawLarge(el: HTMLElement): Promise<void> {
+    const doc = this.doc;
+    if (!doc || el.dataset.state !== 'large') return;
+    // Shows it waiting at once; a frontend diagram is drawn here.
+    const drawing = drawLargeDiagram(el, this.drawnTheme ?? this.host.theme());
+    const id = el.dataset.id;
+    if (id !== undefined) {
+      try {
+        await this.host.invoke('draw_large_diagram', { tab: this.id, version: doc.version, id });
+      } catch (error) {
+        const failed = { type: 'failed', detail: errorText(error) } as const;
+        // Does nothing if another page is shown by now.
+        applyBackendResult(this.page, this.doc?.version ?? 0, { version: doc.version, id, error: failed });
+      }
+    }
+    await this.attempt(drawing);
+  }
+
   async allowTikz(always: boolean): Promise<void> {
     if (!this.doc) return;
     const { path, version } = this.doc;
@@ -494,8 +566,10 @@ export class Tab {
 
   private countDiagrams(): void {
     const total = this.doc ? this.doc.frontendDiagrams + this.doc.backendDiagrams : 0;
-    // Finished: drawn, failed or skipped. Waiting for consent is not.
-    const unfinished = this.page.querySelectorAll('.diagram[data-state="pending"], .diagram[data-state="consent"]').length;
+    // Finished: drawn, failed or skipped. Waiting for consent, or for the user to ask, is not.
+    const unfinished = this.page.querySelectorAll(
+      '.diagram[data-state="pending"], .diagram[data-state="consent"], .diagram[data-state="large"]',
+    ).length;
     const done = Math.max(0, total - unfinished);
     const was = this.status.diagrams;
     if (total ? was?.done === done && was.total === total : !was) return;

@@ -34,7 +34,7 @@ interface Open {
   path: string;
   version: number;
   done(extra?: Partial<DocumentPayload>): Promise<void>;
-  fail(message: string): Promise<void>;
+  fail(message: unknown): Promise<void>;
 }
 
 const settle = async () => {
@@ -82,7 +82,7 @@ beforeEach(async () => {
             resolve(payload(args!.path as string, version, extra));
             await settle();
           },
-          fail: async (message) => {
+          fail: async (message: unknown) => {
             reject(message);
             await settle();
           },
@@ -1323,3 +1323,160 @@ describe('tab row and assistive technology', () => {
     viewer.setPrinting(false);
   });
 });
+
+describe('a document that nests too deeply', () => {
+  const tooDeep = { code: 'tooDeep', depth: 200_000 };
+  const dialog = () => shell.root.querySelector<HTMLDialogElement>('.app-dialog');
+  const button = (text: string) =>
+    [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === text)!;
+
+  it('asks first, then shows the text as it is', async () => {
+    void viewer.open(A);
+    await last(opens).fail(tooDeep);
+    expect(dialog()!.querySelector('h2')!.textContent).toBe('a.md');
+    expect(dialog()!.textContent).toContain('此文件巢狀層數異常深（200,000 層），開啟可能讓程式長時間沒有回應。');
+    expect(dialog()!.getAttribute('aria-describedby')).toBe('dialog-message');
+    // The safer answer has the focus.
+    expect(document.activeElement).toBe(button('取消'));
+    button('以純文字顯示').click();
+    await settle();
+    expect(dialog()).toBeNull();
+    expect(last(called('open_document'))).toEqual({ tab: 1, path: A, plain: true });
+    await last(opens).done({ html: '<pre class="plain-source">&lt;div&gt;</pre>', toc: [], plain: true });
+    expect(page().querySelector('pre.plain-source')!.textContent).toBe('<div>');
+    expect(tabNames()).toEqual(['a.md']);
+  });
+
+  it('a new tab goes when the user cancels', async () => {
+    void viewer.open(A);
+    await last(opens).fail(tooDeep);
+    button('取消').click();
+    await settle();
+    expect(dialog()).toBeNull();
+    expect(tabNames()).toEqual([]);
+    expect(called('close_tab')).toEqual([{ tab: 1 }]);
+    expect(called('open_document')).toHaveLength(1);
+    expect(shell.toast.hidden).toBe(true);
+  });
+
+  it('Escape is a cancel', async () => {
+    void viewer.open(A);
+    await last(opens).fail(tooDeep);
+    dialog()!.dispatchEvent(new Event('close'));
+    await settle();
+    expect(tabNames()).toEqual([]);
+  });
+
+  it('a page already shown stays when its file becomes too deep and the user cancels', async () => {
+    await show(A);
+    viewer.onDocumentChanged(1, A);
+    await last(opens).fail(tooDeep);
+    button('取消').click();
+    await settle();
+    expect(tabNames()).toEqual(['a.md']);
+    expect(shown()).toBe(A);
+    expect(called('close_tab')).toEqual([]);
+  });
+
+  it('keeps showing the text when the file changes again', async () => {
+    void viewer.open(A);
+    await last(opens).fail(tooDeep);
+    button('以純文字顯示').click();
+    await settle();
+    await last(opens).done({ html: '<pre class="plain-source">x</pre>', toc: [], plain: true });
+    viewer.onDocumentChanged(1, A);
+    expect(last(called('open_document'))).toEqual({ tab: 1, path: A, plain: true });
+  });
+
+  it('says it in English', async () => {
+    setLanguage('en');
+    void viewer.open(A);
+    await last(opens).fail({ code: 'tooDeep', depth: 600 });
+    expect(dialog()!.textContent).toContain('This document nests unusually deeply (600 levels).');
+    expect(button('Show as plain text')).toBeDefined();
+    expect(button('Cancel')).toBeDefined();
+    setLanguage('zh-TW');
+  });
+});
+
+describe('held-back images in a tab', () => {
+  const img = (i: number) => `<img src="http://mdimg.localhost/1/abc/${i}" alt="i${i}">`;
+
+  it('shows a note for each, and loads one once the backend agrees', async () => {
+    replies.allow_image = () => undefined;
+    await show(A, {
+      html: `<p>${img(0)} ${img(1)}</p>`,
+      blockedImages: [{ index: 1, bytes: 1.2 * 1024 ** 3, reason: 'tooLarge' }],
+    });
+    expect([...page().querySelectorAll('img')].map((el) => el.alt)).toEqual(['i0']);
+    expect(page().querySelector('.image-held-text')!.textContent).toBe('圖片太大（1.2 GB），未載入');
+    page().querySelector<HTMLButtonElement>('.image-load')!.click();
+    await settle();
+    expect(called('allow_image')).toEqual([{ tab: 1, version: 1, index: 1 }]);
+    expect([...page().querySelectorAll('img')].map((el) => el.alt)).toEqual(['i0', 'i1']);
+  });
+
+  it('reports a refusal and keeps the note', async () => {
+    replies.allow_image = () => Promise.reject({ code: 'outdated' });
+    await show(A, { html: img(0), blockedImages: [{ index: 0, bytes: 99, reason: 'totalTooLarge' }] });
+    page().querySelector<HTMLButtonElement>('.image-load')!.click();
+    await settle();
+    expect(page().querySelector('img')).toBeNull();
+    expect(shell.toast.textContent).toContain('畫面上的文件已變更');
+  });
+
+  it('says the note again when the language changes', async () => {
+    await show(A, { html: img(0), blockedImages: [{ index: 0, bytes: 1.2 * 1024 ** 3, reason: 'tooLarge' }] });
+    setLanguage('en');
+    expect(page().querySelector('.image-held-text')!.textContent).toBe('Image too large (1.2 GB); not loaded');
+    setLanguage('zh-TW');
+  });
+});
+
+describe('large diagrams in a tab', () => {
+  const big = (id: string) =>
+    `<div class="diagram" data-lang="d2" data-id="${id}" data-large="204800" data-state="pending"><pre class="diagram-src">x</pre></div>`;
+
+  it('asks the backend to draw one when the user says so', async () => {
+    replies.draw_large_diagram = () => undefined;
+    await show(A, { html: big('dg-0'), backendDiagrams: 1, diagramLimit: 100 * 1024 });
+    const el = page().querySelector<HTMLElement>('.diagram')!;
+    expect(el.dataset.state).toBe('large');
+    expect(el.textContent).toContain('圖表很大（200 KB），繪製時視窗可能暫時沒有回應');
+    // Waiting for the user is not done.
+    expect(shell.statusDiagrams.textContent).toBe("圖表 0/1 完成");
+    el.querySelector('button')!.click();
+    await settle();
+    expect(called('draw_large_diagram')).toEqual([{ tab: 1, version: 1, id: 'dg-0' }]);
+    expect(el.dataset.state).toBe('pending');
+    viewer.onDiagramReady({ tab: 1, version: 1, id: 'dg-0', svg: '<svg id="drawn"></svg>' });
+    expect(el.querySelector('#drawn')).not.toBeNull();
+  });
+
+  it('shows the failure when the backend refuses', async () => {
+    replies.draw_large_diagram = () => Promise.reject({ code: 'outdated' });
+    await show(A, { html: big('dg-0'), backendDiagrams: 1, diagramLimit: 100 * 1024 });
+    page().querySelector<HTMLElement>('.diagram button')!.click();
+    await settle();
+    const el = page().querySelector<HTMLElement>('.diagram')!;
+    expect(el.dataset.state).toBe('error');
+    expect(el.textContent).toContain('畫面上的文件已變更');
+  });
+
+  it('a frontend one over the page’s limit waits too', async () => {
+    await show(A, {
+      html: box('mermaid').replace('>x<', `>${'a'.repeat(2000)}<`),
+      frontendDiagrams: 1,
+      diagramLimit: 1000,
+    });
+    const el = page().querySelector<HTMLElement>('.diagram')!;
+    expect(el.dataset.state).toBe('large');
+    expect(mermaid.themes).toEqual([]);
+    el.querySelector('button')!.click();
+    await settle();
+    await settle();
+    expect(el.dataset.state).toBe('done');
+    expect(called('draw_large_diagram')).toEqual([]);
+  });
+});
+

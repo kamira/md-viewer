@@ -38,6 +38,9 @@
 
   /* Buttons do nothing on paper, and an unanswered TikZ question is a note. */
   :root .markdown-body .diagram button { display: none; }
-  :root .markdown-body .diagram-consent > * { display: none !important; }
-  :root .markdown-body .diagram-consent::before { content: attr(data-print-note); }
+  :root .markdown-body :is(.diagram-consent, .diagram-large) > * { display: none !important; }
+  :root .markdown-body :is(.diagram-consent, .diagram-large)::before { content: attr(data-print-note); }
+  /* A held-back image says so on paper, without its button. */
+  :root .markdown-body .image-held button { display: none; }
+  :root .markdown-body .image-held-text { margin-right: 0; }
 }

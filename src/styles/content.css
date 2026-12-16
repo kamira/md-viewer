@@ -31,3 +31,17 @@
   [data-lang="dot"], [data-lang="graphviz"], [data-lang="pikchr"],
   [data-lang="plantuml"], [data-lang="puml"], [data-lang="d2"], [data-lang="tikz"]
 ) { background: #fff; color: #000; }
+
+/* A document that nests too deeply, shown as the text it is. */
+.markdown-body pre.plain-source { white-space: pre-wrap; background: none; padding: 0; font-family: "Cascadia Mono", Consolas, monospace; font-size: 0.9em; }
+
+/* An image held back for its size: a note, and a button to load it. */
+.markdown-body .image-held {
+  display: inline-block;
+  max-width: 100%;
+  padding: 8px 12px;
+  border: 1px dashed var(--muted);
+  border-radius: 6px;
+  color: var(--muted);
+}
+.markdown-body .image-held-text { margin-right: 8px; }

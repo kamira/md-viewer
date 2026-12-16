@@ -12,6 +12,9 @@ use syntect::html::{ClassStyle, ClassedHTMLGenerator};
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
 
+use crate::images::{BlockedImage, Image, Images};
+use crate::limits::{MAX_DIAGRAM_BYTES, MAX_NESTING};
+use crate::nesting;
 use crate::sanitize::sanitize_html_resolving;
 
 /// Fence languages the frontend draws. `math` is left to comrak.
@@ -37,7 +40,7 @@ pub struct TocEntry {
     pub id: String,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub enum DiagramKind {
     PlantUml,
     D2,
@@ -45,12 +48,19 @@ pub enum DiagramKind {
     Pikchr,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct DiagramJob {
     /// `dg-{n}`, numbered in document order.
     pub id: String,
     pub kind: DiagramKind,
     pub source: String,
+}
+
+impl DiagramJob {
+    /// Whether the source is too large to draw before the user asks for it.
+    pub fn large(&self) -> bool {
+        self.source.len() > MAX_DIAGRAM_BYTES
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -59,17 +69,36 @@ pub struct Rendered {
     pub toc: Vec<TocEntry>,
     pub jobs: Vec<DiagramJob>,
     /// The image with URL `{image_url_base}{i}` is `images[i]`.
-    pub images: Vec<PathBuf>,
+    pub images: Vec<Image>,
     pub frontend_diagrams: usize,
 }
 
-pub fn render(markdown: &str, ctx: &RenderCtx) -> Rendered {
+impl Rendered {
+    /// The images not loaded until the user asks for them.
+    pub fn blocked_images(&self) -> Vec<BlockedImage> {
+        self.images
+            .iter()
+            .enumerate()
+            .filter_map(|(index, image)| image.blocked(index))
+            .collect()
+    }
+}
+
+/// The document's HTML nests deeper than [`MAX_NESTING`]: about this deep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooDeep {
+    pub depth: usize,
+}
+
+/// The document as a page, unless it nests too deeply to sanitize in
+/// reasonable time.
+pub fn render(markdown: &str, ctx: &RenderCtx) -> Result<Rendered, TooDeep> {
     let options = options();
     let arena = Arena::new();
     let root = parse_document(&arena, markdown, &options);
 
     let mut jobs = Vec::new();
-    let mut images = Vec::new();
+    let mut images = Images::default();
     let mut frontend_diagrams = 0;
 
     for node in root.descendants() {
@@ -85,9 +114,10 @@ pub fn render(markdown: &str, ctx: &RenderCtx) -> Rendered {
                     placeholder(&lang, None, &block.literal)
                 } else if let Some(kind) = backend_kind(&lang) {
                     let id = format!("dg-{}", jobs.len());
-                    let html = placeholder(&lang, Some(&id), &block.literal);
                     let source = block.literal.clone();
-                    jobs.push(DiagramJob { id, kind, source });
+                    let job = DiagramJob { id, kind, source };
+                    let html = placeholder(&lang, Some(&job), &block.literal);
+                    jobs.push(job);
                     html
                 } else {
                     highlight(Some(&lang), &block.literal)
@@ -95,9 +125,9 @@ pub fn render(markdown: &str, ctx: &RenderCtx) -> Rendered {
                 None => Some(highlight(None, &block.literal)),
             },
             NodeValue::Image(link) => {
-                if let Some(path) = local_image(&link.url, &ctx.doc_dir) {
-                    link.url = format!("{}{}", ctx.image_url_base, images.len());
-                    images.push(path);
+                if let Some((path, bytes)) = local_image(&link.url, &ctx.doc_dir) {
+                    let index = images.add(path, bytes);
+                    link.url = format!("{}{index}", ctx.image_url_base);
                 }
                 None
             }
@@ -112,6 +142,9 @@ pub fn render(markdown: &str, ctx: &RenderCtx) -> Rendered {
     let mut html = String::new();
     // Formatting into a String cannot fail.
     let _ = format_html(root, &options, &mut html);
+    if let Some(depth) = nesting::too_deep(&html, MAX_NESTING) {
+        return Err(TooDeep { depth });
+    }
 
     // Raw HTML `<img>` tags are found while sanitizing, by the parser that
     // reads them, and resolved like Markdown images.
@@ -121,22 +154,36 @@ pub fn render(markdown: &str, ctx: &RenderCtx) -> Rendered {
         let doc_dir = ctx.doc_dir.clone();
         let base = ctx.image_url_base.clone();
         move |src: &str| {
-            let path = local_image(src, &doc_dir)?;
+            let (path, bytes) = local_image(src, &doc_dir)?;
             let mut images = found.lock().unwrap_or_else(PoisonError::into_inner);
-            let url = format!("{base}{}", images.len());
-            images.push(path);
-            Some(url)
+            let index = images.add(path, bytes);
+            Some(format!("{base}{index}"))
         }
     };
     let html = sanitize_html_resolving(&html, &ctx.image_url_base, resolve);
     let images = std::mem::take(&mut *found.lock().unwrap_or_else(PoisonError::into_inner));
 
-    Rendered {
+    Ok(Rendered {
         html,
         toc,
         jobs,
-        images,
+        images: images.into_list(),
         frontend_diagrams,
+    })
+}
+
+/// The document's text as it is, for one that cannot be rendered: no
+/// Markdown, no HTML, no images and no diagrams.
+pub fn render_plain(markdown: &str) -> Rendered {
+    Rendered {
+        html: format!(
+            "<pre class=\"plain-source\">{}</pre>\n",
+            escape_html(markdown)
+        ),
+        toc: Vec::new(),
+        jobs: Vec::new(),
+        images: Vec::new(),
+        frontend_diagrams: 0,
     }
 }
 
@@ -178,13 +225,19 @@ fn escape_html(text: &str) -> String {
     out
 }
 
-/// `lang` must be one of the known diagram languages; it is not escaped.
-fn placeholder(lang: &str, id: Option<&str>, source: &str) -> String {
-    let id = id
-        .map(|id| format!(r#" data-id="{id}""#))
+/// `lang` must be one of the known diagram languages; it is not escaped. A
+/// backend `job` too large to draw before the user asks says its size in
+/// `data-large`; the frontend measures its own diagrams.
+fn placeholder(lang: &str, job: Option<&DiagramJob>, source: &str) -> String {
+    let id = job
+        .map(|job| format!(r#" data-id="{}""#, job.id))
+        .unwrap_or_default();
+    let large = job
+        .filter(|job| job.large())
+        .map(|job| format!(r#" data-large="{}""#, job.source.len()))
         .unwrap_or_default();
     format!(
-        r#"<div class="diagram" data-lang="{lang}"{id} data-state="pending"><pre class="diagram-src">{}</pre></div>"#,
+        r#"<div class="diagram" data-lang="{lang}"{id}{large} data-state="pending"><pre class="diagram-src">{}</pre></div>"#,
         escape_html(source)
     ) + "\n"
 }
@@ -212,8 +265,9 @@ fn highlight(lang: Option<&str>, code: &str) -> String {
     format!("<pre><code{class}>{body}</code></pre>\n")
 }
 
-/// The file an image URL points to, if it is one that exists on this machine.
-fn local_image(url: &str, doc_dir: &Path) -> Option<PathBuf> {
+/// The file an image URL points to, if it is one that exists on this machine,
+/// and its size.
+fn local_image(url: &str, doc_dir: &Path) -> Option<(PathBuf, u64)> {
     let lower = url.to_ascii_lowercase();
     if ["http:", "https:", "data:"]
         .iter()
@@ -229,7 +283,8 @@ fn local_image(url: &str, doc_dir: &Path) -> Option<PathBuf> {
         return None;
     }
     let path = std::path::absolute(doc_dir.join(&*decoded)).ok()?;
-    path.is_file().then_some(path)
+    let meta = std::fs::metadata(&path).ok()?;
+    meta.is_file().then_some((path, meta.len()))
 }
 
 fn table_of_contents<'a>(root: Node<'a>) -> Vec<TocEntry> {
@@ -280,6 +335,14 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::Path;
+
+    fn render(markdown: &str, ctx: &RenderCtx) -> Rendered {
+        super::render(markdown, ctx).expect("not too deep")
+    }
+
+    fn paths(r: &Rendered) -> Vec<&Path> {
+        r.images.iter().map(|image| image.path.as_path()).collect()
+    }
 
     fn ctx_in(dir: &Path) -> RenderCtx {
         RenderCtx {
@@ -436,7 +499,7 @@ mod tests {
             &ctx_in(&dir),
         );
         assert_eq!(r.images.len(), 2);
-        assert!(r.images.iter().all(|p| p.is_absolute() && p.is_file()));
+        assert!(paths(&r).iter().all(|p| p.is_absolute() && p.is_file()));
         assert!(r.html.contains("http://mdimg.localhost/0"));
         assert!(r.html.contains("http://mdimg.localhost/1"));
         assert!(r.html.contains("missing.png"));
@@ -473,7 +536,7 @@ mod tests {
             let url = format!(r#"src="http://mdimg.localhost/{i}""#);
             assert!(r.html.contains(&url), "{url} not in {}", r.html);
             assert_eq!(
-                r.images[i],
+                paths(&r)[i],
                 std::path::absolute(dir.path().join(name)).unwrap()
             );
         }
@@ -535,5 +598,141 @@ mod tests {
                 assert!(r.images.is_empty(), "{md} was looked up: {}", r.html);
             }
         }
+    }
+
+    #[test]
+    fn a_document_that_nests_too_deeply_is_not_rendered() {
+        use crate::limits::MAX_NESTING;
+        let deep = MAX_NESTING + 1;
+        for markdown in [
+            "<div>".repeat(deep),
+            "<details>".repeat(deep),
+            ">".repeat(deep) + " x\n",
+            "> ".repeat(deep) + "x\n",
+            "*".repeat(deep * 2) + "x" + &"*".repeat(deep * 2),
+        ] {
+            let result = super::render(&markdown, &ctx());
+            let depth = result.err().map(|e| e.depth);
+            assert!(depth.is_some_and(|d| d > MAX_NESTING), "{markdown:.40}");
+        }
+        // The limit itself is fine.
+        assert!(super::render(&"<div>".repeat(MAX_NESTING - 2), &ctx()).is_ok());
+        assert!(super::render(&(">".repeat(MAX_NESTING - 2) + " x\n"), &ctx()).is_ok());
+    }
+
+    // Code shows tags as text; it does not hide the ones that are not.
+    #[test]
+    fn closing_tags_in_code_do_not_hide_deep_nesting() {
+        let markdown = "a <span> `</span>`\n".repeat(600);
+        assert!(super::render(&markdown, &ctx()).is_err());
+        let markdown = "```\n".to_string() + &"<div>".repeat(600) + "\n```\n";
+        assert!(super::render(&markdown, &ctx()).is_ok());
+    }
+
+    #[test]
+    fn a_megabyte_that_nests_deeply_is_turned_down_quickly() {
+        let mib = 1024 * 1024;
+        for unit in ["<div>", "<details>", ">", "> "] {
+            let markdown = unit.repeat(mib / unit.len()) + " x\n";
+            let start = std::time::Instant::now();
+            let result = super::render(&markdown, &ctx());
+            let took = start.elapsed();
+            assert!(result.is_err(), "{unit}");
+            // A debug build; the sanitizer took minutes on these.
+            assert!(took < std::time::Duration::from_secs(5), "{unit}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn the_samples_and_readme_are_not_too_deep() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for file in ["README.md", "samples/showcase.md", "samples/second.md"] {
+            let markdown = fs::read_to_string(root.join(file)).unwrap();
+            let dir = root.join(file).parent().unwrap().to_path_buf();
+            assert!(super::render(&markdown, &ctx_in(&dir)).is_ok(), "{file}");
+        }
+    }
+
+    #[test]
+    fn plain_text_is_the_source_escaped() {
+        let r = render_plain("# <b>x</b> & ![](a.png)\n```mermaid\ny\n```");
+        assert_eq!(
+            r.html,
+            "<pre class=\"plain-source\"># &lt;b&gt;x&lt;/b&gt; &amp; ![](a.png)\n```mermaid\ny\n```</pre>\n"
+        );
+        assert!(r.toc.is_empty() && r.jobs.is_empty() && r.images.is_empty());
+        assert_eq!(r.frontend_diagrams, 0);
+    }
+
+    fn sparse(path: &Path, bytes: u64) {
+        fs::File::create(path).unwrap().set_len(bytes).unwrap();
+    }
+
+    #[test]
+    fn images_too_large_are_held_back_in_markdown_and_raw_html() {
+        use crate::images::{Blocked, BlockedImage, Load};
+        use crate::limits::MAX_IMAGE_BYTES;
+        let dir = tempfile::tempdir().unwrap();
+        sparse(&dir.path().join("big.png"), MAX_IMAGE_BYTES + 1);
+        fs::write(dir.path().join("small.png"), b"s").unwrap();
+        let r = render(
+            "![](big.png) ![](small.png)\n\n<img src=\"big.png\" alt=\"b\">\n",
+            &ctx_in(dir.path()),
+        );
+        let loads: Vec<Load> = r.images.iter().map(|i| i.load).collect();
+        let held = Load::Blocked(Blocked::TooLarge);
+        assert_eq!(loads, [held, Load::Yes, held]);
+        // Still at their places in the page, for the frontend to swap.
+        for i in 0..3 {
+            assert!(r.html.contains(&format!("http://mdimg.localhost/{i}")));
+        }
+        assert_eq!(
+            r.blocked_images(),
+            [0, 2].map(|index| BlockedImage {
+                index,
+                bytes: MAX_IMAGE_BYTES + 1,
+                reason: Blocked::TooLarge
+            })
+        );
+    }
+
+    #[test]
+    fn repeated_references_count_towards_the_total() {
+        use crate::images::{Blocked, Load};
+        use crate::limits::MAX_IMAGES_TOTAL_BYTES;
+        let dir = tempfile::tempdir().unwrap();
+        let each = 40 * 1024 * 1024;
+        sparse(&dir.path().join("z.png"), each);
+        let markdown = "![](z.png)\n".repeat(5) + &"<img src=\"z.png\">\n".repeat(5);
+        let r = render(&markdown, &ctx_in(dir.path()));
+        assert_eq!(r.images.len(), 10);
+        let fits = (MAX_IMAGES_TOTAL_BYTES / each) as usize;
+        for (i, image) in r.images.iter().enumerate() {
+            let expected = if i < fits {
+                Load::Yes
+            } else {
+                Load::Blocked(Blocked::TotalTooLarge)
+            };
+            assert_eq!(image.load, expected, "image {i}");
+        }
+    }
+
+    #[test]
+    fn a_large_backend_diagram_says_its_size_and_a_small_one_does_not() {
+        use crate::limits::MAX_DIAGRAM_BYTES;
+        let big = "a".repeat(MAX_DIAGRAM_BYTES + 1);
+        let small = "a".repeat(MAX_DIAGRAM_BYTES - 1);
+        let r = render(
+            &format!("```d2\n{small}\n```\n\n```d2\n{big}\n```\n\n```mermaid\n{big}\n```\n"),
+            &ctx(),
+        );
+        // The source ends with its newline.
+        assert!(!r.jobs[0].large());
+        let small_len = r.jobs[0].source.len();
+        assert_eq!(small_len, MAX_DIAGRAM_BYTES);
+        assert!(r.jobs[1].large());
+        let attr = format!(r#"data-id="dg-1" data-large="{}""#, MAX_DIAGRAM_BYTES + 2);
+        assert!(r.html.contains(&attr), "{attr}");
+        assert_eq!(r.html.matches("data-large").count(), 1);
     }
 }

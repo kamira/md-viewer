@@ -283,7 +283,8 @@ body {
 .app-dialog::backdrop { background: #0006; }
 .dialog-title { margin: 0 0 12px; font-size: 18px; }
 .dialog-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
-.app .dialog-close { border-color: var(--border); padding: 3px 14px; }
+.app .dialog-close, .app .dialog-plain, .app .dialog-cancel { border-color: var(--border); padding: 3px 14px; }
+.dialog-actions { gap: 8px; }
 .app .dialog-link { color: var(--accent); padding: 0; }
 .about-name { font-size: 20px; font-weight: 600; margin: 0; }
 .shortcuts { border-collapse: collapse; }

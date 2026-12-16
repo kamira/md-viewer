@@ -17,7 +17,7 @@ import {
 import { classifyHref } from './nav';
 import type { PrintedTab } from './print';
 import { statusText, Tab, type TabHost } from './tab';
-import { PROJECT_URL, showAbout, showShortcuts } from './ui/dialogs';
+import { askTooDeep, PROJECT_URL, showAbout, showShortcuts } from './ui/dialogs';
 import { MenuBar, type MenuItem, type MenuSpec } from './ui/menu';
 import { pathLabel } from './ui/pathLabel';
 import { labelShell, resizableToc, setTocWidth, showEmpty, showToast, type Shell } from './ui/shell';
@@ -123,6 +123,7 @@ export class Viewer {
     shell.tabRow.addEventListener('keydown', (event) => this.tabRowKey(event));
     hooks.onConsent = (root, always) => void this.tabs.find((t) => t.page === root)?.allowTikz(always);
     hooks.onOpenSettings = () => void this.attempt(this.host.invoke('open_settings_file'));
+    hooks.onDrawLarge = (root, el) => void this.tabs.find((t) => t.page === root)?.drawLarge(el);
     this.tabHost = {
       invoke: (command, args) => this.host.invoke(command, args),
       isCurrent: (tab) => tab === this.current,
@@ -133,6 +134,7 @@ export class Viewer {
       now: () => this.host.now(),
       toast: (message) => this.toast(message),
       failed: (tab) => this.close(tab),
+      askTooDeep: (tab, depth) => askTooDeep(this.shell, tab.title, depth),
     };
     this.menu = new MenuBar(shell.menuBar, () => this.menus(), t('menuBar'));
     onLanguageChange(() => this.relabel());

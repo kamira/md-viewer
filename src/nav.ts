@@ -61,6 +61,9 @@ const XLINK = 'http://www.w3.org/1999/xlink';
 /** The href of the link an event happened in, HTML or SVG, shadow trees included. */
 function linkOf(event: Event): string | null {
   for (const target of event.composedPath()) {
+    // A button is the application's own (the sanitizer removes the document's),
+    // and it is what a click in it is for, even inside a link.
+    if (target instanceof Element && target.localName === 'button') return null;
     if (!(target instanceof Element) || (target.localName !== 'a' && target.localName !== 'area')) continue;
     const href = target.getAttribute('href') ?? target.getAttributeNS(XLINK, 'href') ?? target.getAttribute('xlink:href');
     if (href !== null) return href;

@@ -1,6 +1,6 @@
 [package]
 name = "md_viewer"
-version = "0.2.1"
+version = "0.2.2"
 description = "Read-only Markdown viewer"
 license = "MIT"
 authors = ["md-viewer contributors"]
@@ -36,6 +36,8 @@ percent-encoding = "2"
 quick-xml = "0.42"
 # The HTML entity table; ammonia already brings it in.
 markup5ever = "0.40"
+# The parser the sanitizer uses, run alone to measure how deeply a document nests.
+html5ever = "0.40"
 which = "8.0.7"
 tempfile = "3"
 mime_guess = "2"

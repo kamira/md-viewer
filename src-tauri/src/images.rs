@@ -2,10 +2,99 @@
 //! by their position in that list and in no other way. Every open of a
 //! document gets a random token that its image URLs carry, so no text, in this
 //! document or another, can write a URL that reaches a tab's images.
+//!
+//! An image too large, or one past what the document may load in all, is
+//! listed but not loaded until the user asks for it (see [`crate::limits`]).
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use tauri::http::{HeaderValue, Response, StatusCode, header};
+
+use crate::limits::{MAX_IMAGE_BYTES, MAX_IMAGES_TOTAL_BYTES};
+
+/// Why an image waits for the user.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Blocked {
+    /// The file alone is larger than [`MAX_IMAGE_BYTES`].
+    TooLarge,
+    /// It would take the document's images past [`MAX_IMAGES_TOTAL_BYTES`].
+    TotalTooLarge,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Load {
+    /// Within the limits.
+    Yes,
+    /// Not until the user asks.
+    Blocked(Blocked),
+    /// The user asked for it: of any size.
+    UserAllowed,
+}
+
+/// One image reference of a document: the file and whether it is loaded.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub path: PathBuf,
+    /// The file's size when the document was rendered.
+    pub bytes: u64,
+    pub load: Load,
+}
+
+impl Image {
+    /// What the page is told about the image, if it is held back.
+    pub fn blocked(&self, index: usize) -> Option<BlockedImage> {
+        match self.load {
+            Load::Blocked(reason) => Some(BlockedImage {
+                index,
+                bytes: self.bytes,
+                reason,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// An image held back: the page shows a placeholder in its place.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedImage {
+    pub index: usize,
+    pub bytes: u64,
+    pub reason: Blocked,
+}
+
+/// A document's images in order, and how much of them is loaded.
+#[derive(Default)]
+pub struct Images {
+    list: Vec<Image>,
+    total: u64,
+}
+
+impl Images {
+    /// Lists the reference and returns its index. Each reference counts
+    /// towards the total, the same file again too: each is read on its own.
+    pub fn add(&mut self, path: PathBuf, bytes: u64) -> usize {
+        let load = if bytes > MAX_IMAGE_BYTES {
+            Load::Blocked(Blocked::TooLarge)
+        } else if self.total + bytes > MAX_IMAGES_TOTAL_BYTES {
+            Load::Blocked(Blocked::TotalTooLarge)
+        } else {
+            self.total += bytes;
+            Load::Yes
+        };
+        self.list.push(Image { path, bytes, load });
+        self.list.len() - 1
+    }
+
+    pub fn into_list(self) -> Vec<Image> {
+        self.list
+    }
+}
 
 /// A fresh token for one open of a document: 128 random bits, in hex.
 pub fn new_token() -> String {
@@ -41,8 +130,9 @@ pub fn split_tab(uri_path: &str) -> Option<(u64, &str)> {
 }
 
 /// The entry of `allow` named by `/{token}/{index}`, where `token` must be the
-/// document's own. There is no form without it.
-pub fn lookup<'a>(allow: &'a [PathBuf], token: &str, uri_path: &str) -> Option<&'a PathBuf> {
+/// document's own. There is no form without it. An image held back is not
+/// found.
+pub fn lookup<'a>(allow: &'a [Image], token: &str, uri_path: &str) -> Option<&'a Image> {
     let (given, index) = uri_path.strip_prefix('/')?.split_once('/')?;
     if token.is_empty() || given != token {
         return None;
@@ -50,16 +140,45 @@ pub fn lookup<'a>(allow: &'a [PathBuf], token: &str, uri_path: &str) -> Option<&
     if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    allow.get(index.parse::<usize>().ok()?)
+    allow
+        .get(index.parse::<usize>().ok()?)
+        .filter(|image| !matches!(image.load, Load::Blocked(_)))
 }
 
-/// The answer for the file [`lookup`] found, 404 without one.
-pub fn respond(path: Option<PathBuf>) -> Response<Vec<u8>> {
-    let found = path.and_then(|path| Some((std::fs::read(&path).ok()?, path)));
-    let Some((body, path)) = found else {
-        let mut response = Response::new(Vec::new());
-        *response.status_mut() = StatusCode::NOT_FOUND;
-        return response;
+/// The file, unless it is larger than [`MAX_IMAGE_BYTES`] and `any_size` is
+/// off. The size is checked before reading, and no more than the limit is
+/// read, should the file grow meanwhile.
+fn read_image(path: &Path, any_size: bool) -> Result<Vec<u8>, StatusCode> {
+    let file = File::open(path).map_err(|_| StatusCode::NOT_FOUND)?;
+    let len = file.metadata().map_err(|_| StatusCode::NOT_FOUND)?.len();
+    let limit = if any_size { u64::MAX } else { MAX_IMAGE_BYTES };
+    if len > limit {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let mut body = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    if body.len() as u64 > limit {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    Ok(body)
+}
+
+/// The answer for the image [`lookup`] found, 404 without one. A file larger
+/// than [`MAX_IMAGE_BYTES`] is read only if the user allowed it.
+pub fn respond(image: Option<Image>) -> Response<Vec<u8>> {
+    let found = image.ok_or(StatusCode::NOT_FOUND).and_then(|image| {
+        let any_size = image.load == Load::UserAllowed;
+        Ok((read_image(&image.path, any_size)?, image.path))
+    });
+    let (body, path) = match found {
+        Ok(found) => found,
+        Err(status) => {
+            let mut response = Response::new(Vec::new());
+            *response.status_mut() = status;
+            return response;
+        }
     };
     let mime = mime_guess::from_path(path).first_or_octet_stream();
     let mut response = Response::new(body);
@@ -88,8 +207,16 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
-    fn allow() -> Vec<PathBuf> {
-        vec![PathBuf::from("a.png"), PathBuf::from("b.png")]
+    fn image(path: impl Into<PathBuf>, load: Load) -> Image {
+        Image {
+            path: path.into(),
+            bytes: 1,
+            load,
+        }
+    }
+
+    fn allow() -> Vec<Image> {
+        vec![image("a.png", Load::Yes), image("b.png", Load::Yes)]
     }
 
     #[test]
@@ -175,7 +302,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let file = dir.path().join("圖.svg");
         fs::write(&file, b"<svg/>").unwrap();
-        let response = respond(Some(file));
+        let response = respond(Some(image(file, Load::Yes)));
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.body(), b"<svg/>");
         let header = |name| response.headers()[name].to_str().unwrap().to_string();
@@ -189,10 +316,96 @@ mod tests {
     #[test]
     fn responds_404_without_a_file() {
         let dir = tempdir().unwrap();
-        for path in [None, Some(dir.path().join("gone.png"))] {
+        for path in [None, Some(image(dir.path().join("gone.png"), Load::Yes))] {
             let response = respond(path);
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
             assert!(response.body().is_empty());
         }
+    }
+
+    #[test]
+    fn an_image_held_back_is_not_found() {
+        let allow = vec![
+            image("a.png", Load::Blocked(Blocked::TooLarge)),
+            image("b.png", Load::UserAllowed),
+        ];
+        assert_eq!(lookup(&allow, "tok", "/tok/0"), None);
+        assert_eq!(lookup(&allow, "tok", "/tok/1"), Some(&allow[1]));
+    }
+
+    #[test]
+    fn images_past_the_limits_are_held_back() {
+        let mib = 1024 * 1024;
+        let mut images = Images::default();
+        let big = images.add("big.png".into(), MAX_IMAGE_BYTES + 1);
+        let at_limit = images.add("edge.png".into(), MAX_IMAGE_BYTES);
+        let list = images.into_list();
+        assert_eq!(list[big].load, Load::Blocked(Blocked::TooLarge));
+        assert_eq!(list[at_limit].load, Load::Yes);
+        assert_eq!(
+            list[big].blocked(big),
+            Some(BlockedImage {
+                index: big,
+                bytes: MAX_IMAGE_BYTES + 1,
+                reason: Blocked::TooLarge
+            })
+        );
+        assert_eq!(list[at_limit].blocked(at_limit), None);
+
+        // The same 40 MB file, referred to again and again: each counts.
+        let mut images = Images::default();
+        let indices: Vec<usize> = (0..9)
+            .map(|_| images.add("same.png".into(), 40 * mib))
+            .collect();
+        let list = images.into_list();
+        let loaded = MAX_IMAGES_TOTAL_BYTES / (40 * mib);
+        for (n, &i) in indices.iter().enumerate() {
+            let expected = if (n as u64) < loaded {
+                Load::Yes
+            } else {
+                Load::Blocked(Blocked::TotalTooLarge)
+            };
+            assert_eq!(list[i].load, expected, "reference {n}");
+        }
+    }
+
+    #[test]
+    fn a_held_back_image_does_not_use_up_the_total() {
+        let mut images = Images::default();
+        images.add("huge.png".into(), MAX_IMAGES_TOTAL_BYTES * 2);
+        let small = images.add("small.png".into(), 10);
+        assert_eq!(images.into_list()[small].load, Load::Yes);
+    }
+
+    #[test]
+    fn an_oversized_file_is_read_only_when_the_user_allowed_it() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("big.png");
+        // Sparse: the size is what counts, not the content.
+        File::create(&file)
+            .unwrap()
+            .set_len(MAX_IMAGE_BYTES + 1)
+            .unwrap();
+        for load in [Load::Yes, Load::Blocked(Blocked::TooLarge)] {
+            let response = respond(Some(image(&file, load)));
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            assert!(response.body().is_empty());
+        }
+        let response = respond(Some(image(&file, Load::UserAllowed)));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.body().len() as u64, MAX_IMAGE_BYTES + 1);
+    }
+
+    #[test]
+    fn a_file_at_the_limit_is_read() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("edge.png");
+        File::create(&file)
+            .unwrap()
+            .set_len(MAX_IMAGE_BYTES)
+            .unwrap();
+        let response = respond(Some(image(&file, Load::Yes)));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.body().len() as u64, MAX_IMAGE_BYTES);
     }
 }
