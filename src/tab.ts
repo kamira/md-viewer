@@ -16,6 +16,7 @@ import {
 } from './diagrams';
 import { errorText, t } from './i18n';
 import { holdBackImages, relabelImages, type BlockedImage } from './images';
+import type { TooComplex } from './ui/dialogs';
 import { fileName, History, type Entry } from './nav';
 import {
   activeHeadingId,
@@ -56,8 +57,8 @@ export interface TabHost {
   toast(message: string): void;
   /** The tab's first document could not be shown: it has nothing to show. */
   failed(tab: Tab): void;
-  /** The document nests `depth` deep: true to show its text, false to leave it. */
-  askTooDeep(tab: Tab, depth: number): Promise<boolean>;
+  /** The document is too complex to render: true to show its text, false to leave it. */
+  askTooComplex(tab: Tab, problem: TooComplex): Promise<boolean>;
 }
 
 /** Where on a page to be: at a heading, or else at a scroll position. */
@@ -73,11 +74,13 @@ interface Request {
   plain?: boolean;
 }
 
-/** The depth in a backend `tooDeep` failure. */
-function tooDeepDepth(error: unknown): number | undefined {
+/** What a backend `tooDeep` or `tooLarge` failure says. */
+function tooComplex(error: unknown): TooComplex | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
-  const { code, depth } = error as { code?: unknown; depth?: unknown };
-  return code === 'tooDeep' && typeof depth === 'number' ? depth : undefined;
+  const { code, depth, elements } = error as { code?: unknown; depth?: unknown; elements?: unknown };
+  if (code === 'tooDeep' && typeof depth === 'number') return { kind: 'deep', depth };
+  if (code === 'tooLarge' && typeof elements === 'number') return { kind: 'large', elements };
+  return undefined;
 }
 
 /** What the status bar says for a tab, kept as data so it can be said in another language. */
@@ -310,8 +313,8 @@ export class Tab {
       payload = await this.host.invoke<DocumentPayload>('open_document', args);
     } catch (error) {
       if (id !== this.latest || this.closed) return;
-      const depth = tooDeepDepth(error);
-      if (depth !== undefined && !request.plain) void this.tooDeep(request, depth, id);
+      const problem = tooComplex(error);
+      if (problem !== undefined && !request.plain) void this.tooComplex(request, problem, id);
       else this.failed(request, error);
       return;
     }
@@ -323,11 +326,11 @@ export class Tab {
     else this.arrived = { payload, request };
   }
 
-  /** The document nests too deeply to render: its text, or nothing, as the user says. */
-  private async tooDeep(request: Request, depth: number, id: number): Promise<void> {
+  /** The document is too complex to render: its text, or nothing, as the user says. */
+  private async tooComplex(request: Request, problem: TooComplex, id: number): Promise<void> {
     this.request = undefined;
     this.paintButton();
-    const plain = await this.host.askTooDeep(this, depth);
+    const plain = await this.host.askTooComplex(this, problem);
     // Another read, or closing the tab, settled it meanwhile.
     if (this.closed || id !== this.latest || this.request) return;
     if (plain) void this.load({ ...request, plain: true });

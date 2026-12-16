@@ -210,10 +210,19 @@ export async function drawLargeDiagram(el: HTMLElement, theme: Theme, l: typeof 
   // Should drawing it fail, the box must not ask again.
   el.dataset.released = '';
   setPending(el);
-  if (isFrontend(el, l)) await draw(el, theme, l[el.dataset.lang ?? '']);
+  if (!isFrontend(el, l)) return;
+  ours.add(el);
+  await draw(el, theme, l[el.dataset.lang ?? '']);
 }
 
 // Frontend diagrams.
+
+/**
+ * The boxes this page chose to draw: within the size limit, or asked for by the
+ * user. Only these are drawn again in another theme. Raw HTML can fake a box
+ * in any state, and one that was never waiting was never measured.
+ */
+const ours = new WeakSet<HTMLElement>();
 
 /** The newest drawing of each box; an older one that finishes late is dropped. */
 const drawn = new WeakMap<HTMLElement, number>();
@@ -273,17 +282,18 @@ export async function renderFrontendDiagrams(
       continue;
     }
     setPending(el);
+    ours.add(el);
     drawings.push(draw(el, theme, l[el.dataset.lang ?? '']));
   }
   await Promise.all(drawings);
 }
 
-/** Draws the frontend diagrams again, from their kept source, in `theme`. */
+/** Draws the frontend diagrams this page drew again, from their kept source, in `theme`. */
 export async function redrawFrontendDiagrams(root: HTMLElement, theme: Theme, l: typeof loaders = loaders): Promise<void> {
   const drawings: Promise<void>[] = [];
   for (const el of root.querySelectorAll<HTMLElement>('.diagram[data-state]')) {
     // One still waiting for the user stays so.
-    if (!isFrontend(el, l) || el.dataset.state === 'large') continue;
+    if (!ours.has(el) || !isFrontend(el, l) || el.dataset.state === 'large') continue;
     // Keeps the page from jumping while the box only holds its label.
     el.style.minHeight = `${el.offsetHeight}px`;
     setPending(el);
