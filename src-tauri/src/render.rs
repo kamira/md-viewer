@@ -2,7 +2,7 @@
 //! so `render` sanitizes its whole output.
 
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use comrak::nodes::{Node, NodeHtmlBlock, NodeValue};
 use comrak::{Anchorizer, Arena, Options, format_html, parse_document};
@@ -12,7 +12,7 @@ use syntect::html::{ClassStyle, ClassedHTMLGenerator};
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
 
-use crate::sanitize::sanitize_html_keeping;
+use crate::sanitize::sanitize_html_resolving;
 
 /// Fence languages the frontend draws. `math` is left to comrak.
 const FRONTEND_LANGS: [&str; 6] = [
@@ -113,8 +113,26 @@ pub fn render(markdown: &str, ctx: &RenderCtx) -> Rendered {
     // Formatting into a String cannot fail.
     let _ = format_html(root, &options, &mut html);
 
+    // Raw HTML `<img>` tags are found while sanitizing, by the parser that
+    // reads them, and resolved like Markdown images.
+    let found = Arc::new(Mutex::new(images));
+    let resolve = {
+        let found = Arc::clone(&found);
+        let doc_dir = ctx.doc_dir.clone();
+        let base = ctx.image_url_base.clone();
+        move |src: &str| {
+            let path = local_image(src, &doc_dir)?;
+            let mut images = found.lock().unwrap_or_else(PoisonError::into_inner);
+            let url = format!("{base}{}", images.len());
+            images.push(path);
+            Some(url)
+        }
+    };
+    let html = sanitize_html_resolving(&html, &ctx.image_url_base, resolve);
+    let images = std::mem::take(&mut *found.lock().unwrap_or_else(PoisonError::into_inner));
+
     Rendered {
-        html: sanitize_html_keeping(&html, &ctx.image_url_base),
+        html,
         toc,
         jobs,
         images,
@@ -435,6 +453,70 @@ mod tests {
         assert!(r.html.contains("data:image/png;base64,AA=="));
     }
 
+    #[test]
+    fn resolves_local_images_in_raw_html_blocks_and_inline() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("icons")).unwrap();
+        fs::write(dir.path().join("icons/128x128.png"), b"a").unwrap();
+        fs::write(dir.path().join("b c.png"), b"b").unwrap();
+        fs::write(dir.path().join("md.png"), b"c").unwrap();
+        let r = render(
+            "<p align=\"center\"><img src=\"icons/128x128.png\" width=\"96\" alt=\"icon\"></p>\n\n\
+             ![md](md.png) and <img src=\"b%20c.png\"> inline\n",
+            &ctx_in(dir.path()),
+        );
+        assert_eq!(r.images.len(), 3, "{}", r.html);
+        for (i, name) in ["md.png", "icons/128x128.png", "b c.png"]
+            .iter()
+            .enumerate()
+        {
+            let url = format!(r#"src="http://mdimg.localhost/{i}""#);
+            assert!(r.html.contains(&url), "{url} not in {}", r.html);
+            assert_eq!(
+                r.images[i],
+                std::path::absolute(dir.path().join(name)).unwrap()
+            );
+        }
+        assert!(!r.html.contains("128x128.png"), "{}", r.html);
+        assert!(r.html.contains(r#"width="96""#));
+    }
+
+    #[test]
+    fn leaves_web_data_and_missing_raw_html_images_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = render(
+            "<img src=\"https://example.com/a.png\">\n\n\
+             <img src=\"data:image/png;base64,AA==\">\n\n\
+             text <img src=\"missing.png\">\n",
+            &ctx_in(dir.path()),
+        );
+        assert!(r.images.is_empty(), "{}", r.html);
+        assert!(r.html.contains(r#"src="https://example.com/a.png""#));
+        assert!(r.html.contains(r#"src="data:image/png;base64,AA==""#));
+        assert!(r.html.contains(r#"src="missing.png""#));
+    }
+
+    #[test]
+    fn strips_mdimg_urls_written_in_raw_html() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("pic.png"), b"x").unwrap();
+        let ctx = RenderCtx {
+            doc_dir: dir.path().to_path_buf(),
+            image_url_base: "http://mdimg.localhost/2/c0ffee/".to_string(),
+        };
+        let r = render(
+            "<img src=\"http://mdimg.localhost/1/beef/0\">\n\n\
+             <img src=\"mdimg://localhost/1/0\"> <img src=\"pic.png\">\n",
+            &ctx,
+        );
+        assert_eq!(r.images.len(), 1);
+        assert_eq!(r.html.matches("mdimg").count(), 1, "{}", r.html);
+        assert!(
+            r.html
+                .contains(r#"src="http://mdimg.localhost/2/c0ffee/0""#)
+        );
+    }
+
     // Touching a `//host/share` path makes Windows contact that host, so such
     // image URLs are never looked up. A `//?/` path to a real file stands in.
     #[cfg(windows)]
@@ -444,9 +526,14 @@ mod tests {
         let file = dir.path().join("a.png");
         fs::write(&file, b"a").unwrap();
         let path = file.to_str().unwrap().replace('\\', "/");
-        for prefix in ["//%3F/", "%5C%5C%3F%5C"] {
-            let r = render(&format!("![]({prefix}{path})"), &ctx_in(dir.path()));
-            assert!(r.images.is_empty(), "{prefix} was looked up: {}", r.html);
+        for prefix in ["//%3F/", "%5C%5C%3F%5C", "//?/", "\\\\?\\"] {
+            for md in [
+                format!("![]({prefix}{path})"),
+                format!("<img src=\"{prefix}{path}\">"),
+            ] {
+                let r = render(&md, &ctx_in(dir.path()));
+                assert!(r.images.is_empty(), "{md} was looked up: {}", r.html);
+            }
         }
     }
 }

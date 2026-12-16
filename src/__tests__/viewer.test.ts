@@ -997,7 +997,7 @@ const menuTitle = (label: string) =>
   [...shell.menuBar.querySelectorAll<HTMLElement>('.menu-title')].find((el) => el.textContent!.startsWith(label))!;
 const menuItem = (label: string) =>
   [...shell.menuBar.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
-    (el) => el.querySelector('.menu-label')?.textContent === label,
+    (el) => (el.getAttribute('aria-label') ?? el.querySelector('.menu-label')?.textContent) === label,
   )!;
 const hover = (el: HTMLElement) => el.dispatchEvent(new MouseEvent('mouseenter'));
 /** Clicks through the menu: a title, then items, opening submenus by hovering. */
@@ -1029,6 +1029,16 @@ describe('menu bar', () => {
     expect(last(opens).path).toBe('D:\\d\\recent.md');
   });
 
+  it('shows a recent file by its name, then its folder, with the whole path as its name and tooltip', async () => {
+    menuTitle('檔案').click();
+    await settle();
+    hover(menuItem('開啟最近的檔案'));
+    const item = menuItem('D:\\d\\recent.md');
+    expect(item.querySelector('.menu-label')!.textContent).toBe('recent.md');
+    expect(item.querySelector('.menu-detail')!.textContent).toBe('D:\\d');
+    expect(item.title).toBe('D:\\d\\recent.md');
+  });
+
   it('reads the recent files when the menu opens', async () => {
     settings = { ...settings, recent_files: ['D:\\d\\new.md'] };
     menuTitle('檔案').click();
@@ -1047,6 +1057,14 @@ describe('menu bar', () => {
     expect(shell.toast.textContent).toBe('找不到 D:\\d\\recent.md，已從最近的檔案移除');
     // The empty screen's list loses it too.
     expect(shell.empty.textContent).not.toContain('recent.md');
+  });
+
+  it('the empty screen shows a recent file as the menu does: name, folder, whole path as tooltip and name', async () => {
+    const button = shell.empty.querySelector<HTMLElement>('li button')!;
+    expect(button.querySelector('.recent-name')!.textContent).toBe('recent.md');
+    expect(button.querySelector('.recent-folder')!.textContent).toBe('D:\\d');
+    expect(button.title).toBe('D:\\d\\recent.md');
+    expect(button.getAttribute('aria-label')).toBe('D:\\d\\recent.md');
   });
 
   it('the empty screen opens recent files the same way', async () => {

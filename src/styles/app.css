@@ -181,6 +181,8 @@ body {
 .empty-hint { font-size: 22px; color: var(--muted); }
 .empty ul { list-style: none; padding: 0; max-width: 100%; }
 .app .empty li button { color: var(--accent); overflow-wrap: anywhere; text-align: left; }
+/* As in the menu: the file name, then its folder, dimmer. */
+.recent-folder { margin-left: 12px; color: var(--muted); font-size: 12px; }
 
 .app > .status {
   display: flex;
@@ -257,6 +259,11 @@ body {
 .menu-item[aria-disabled="true"] { opacity: 0.45; }
 .menu-label { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .menu-shortcut { color: var(--muted); font-size: 12px; }
+/* A recent file: its name in full, then its folder, dimmer, cut if need be. */
+.menu-with-detail { gap: 12px; max-width: 640px; }
+.menu-with-detail .menu-label { flex: none; max-width: 60%; }
+.menu-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
+.menu-with-detail .menu-shortcut:empty { display: none; }
 .menu-submenu::after { content: "▸"; color: var(--muted); }
 .menu-item[aria-checked="true"]::before { content: "✓"; position: absolute; left: 9px; }
 .menu-radio[aria-checked="true"]::before { content: "●"; font-size: 9px; }

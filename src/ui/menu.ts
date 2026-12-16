@@ -4,7 +4,17 @@
 // through `handleKey`, which the window calls for every key event first.
 
 export type MenuItem =
-  | { kind: 'action'; label: string; shortcut?: string; disabled?: boolean; run: () => void }
+  | {
+      kind: 'action';
+      label: string;
+      /** Shown dimmer after the label, as a file's folder. */
+      detail?: string;
+      /** The tooltip and the accessible name, when the label alone does not say it all. */
+      title?: string;
+      shortcut?: string;
+      disabled?: boolean;
+      run: () => void;
+    }
   | { kind: 'radio'; label: string; checked: boolean; run: () => void }
   /** A setting that is on or off. */
   | { kind: 'check'; label: string; checked: boolean; run: () => void }
@@ -294,7 +304,19 @@ export class MenuBar {
         const shortcut = document.createElement('span');
         shortcut.className = 'menu-shortcut';
         shortcut.textContent = item.kind === 'action' ? (item.shortcut ?? '') : '';
-        node.append(label, shortcut);
+        node.append(label);
+        if (item.kind === 'action' && item.detail) {
+          const detail = document.createElement('span');
+          detail.className = 'menu-detail';
+          detail.textContent = item.detail;
+          node.classList.add('menu-with-detail');
+          node.append(detail);
+        }
+        node.append(shortcut);
+        if (item.kind === 'action' && item.title) {
+          node.title = item.title;
+          node.setAttribute('aria-label', item.title);
+        }
         if (item.kind === 'radio' || item.kind === 'check') node.setAttribute('aria-checked', String(item.checked));
         if (!choosable(item)) node.setAttribute('aria-disabled', 'true');
         if (item.kind === 'submenu') {

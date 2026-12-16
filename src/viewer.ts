@@ -19,6 +19,7 @@ import type { PrintedTab } from './print';
 import { statusText, Tab, type TabHost } from './tab';
 import { PROJECT_URL, showAbout, showShortcuts } from './ui/dialogs';
 import { MenuBar, type MenuItem, type MenuSpec } from './ui/menu';
+import { pathLabel } from './ui/pathLabel';
 import { labelShell, resizableToc, setTocWidth, showEmpty, showToast, type Shell } from './ui/shell';
 
 export type { DocumentPayload } from './tab';
@@ -437,7 +438,10 @@ export class Viewer {
     const separator = { kind: 'separator' } as const;
     const recent = (): MenuItem[] =>
       this.recent.length
-        ? this.recent.map((path) => ({ kind: 'action', label: path, run: () => void this.openRecent(path) }))
+        ? this.recent.map((path): MenuItem => {
+            const { name, folder } = pathLabel(path);
+            return { kind: 'action', label: name, detail: folder, title: path, run: () => void this.openRecent(path) };
+          })
         : [action('menuNoRecent', () => {}, { disabled: true })];
     // While printing, none of these would act.
     const noDocument = () => this.printing || !this.current?.doc;
