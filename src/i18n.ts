@@ -75,12 +75,24 @@ const zhTW = {
   tikzOnce: '執行一次',
   tikzAlways: '這份文件一律允許',
   tikzNotRun: 'TikZ 圖未執行',
+  diagramLarge: '圖表很大（{size}），繪製時視窗可能暫時沒有回應',
+  diagramDrawAnyway: '仍要繪製',
+  diagramLargeNotDrawn: '圖表很大（{size}），未繪製',
+
+  // Limits.
+  tooDeep: '此文件巢狀層數異常深（{n} 層），開啟可能讓程式長時間沒有回應。',
+  showPlain: '以純文字顯示',
+  imageTooLarge: '圖片太大（{size}），未載入',
+  imageTotalTooLarge: '文件的圖片總量太大，這張圖片（{size}）未載入',
+  imageLoadAnyway: '仍要載入',
 
   // What the backend reports, by code.
   errNoDocument: '尚未開啟文件',
   errTabClosed: '分頁已關閉',
   errExportOutdated: '畫面上的文件已變更，未匯出 PDF',
   errTikzOutdated: '畫面上的文件已變更，未執行 TikZ',
+  errOutdated: '畫面上的文件已變更',
+  errTooDeep: '此文件巢狀層數異常深（{depth} 層），開啟可能讓程式長時間沒有回應。',
   errSettingsNotSaved: '無法儲存設定',
   errSettingsNotOpened: '無法開啟設定檔',
   errCannotRead: '無法讀取此檔案',
@@ -212,11 +224,24 @@ const en: Catalog = {
   tikzOnce: 'Run once',
   tikzAlways: 'Always allow for this document',
   tikzNotRun: 'TikZ diagram not run',
+  diagramLarge: 'Large diagram ({size}); the window may stop responding while it is drawn',
+  diagramDrawAnyway: 'Draw anyway',
+  diagramLargeNotDrawn: 'Large diagram ({size}); not drawn',
+
+  tooDeep:
+    'This document nests unusually deeply ({n} levels). Opening it could leave the application unresponsive for a long time.',
+  showPlain: 'Show as plain text',
+  imageTooLarge: 'Image too large ({size}); not loaded',
+  imageTotalTooLarge: 'The document’s images are too large in total; this one ({size}) was not loaded',
+  imageLoadAnyway: 'Load anyway',
 
   errNoDocument: 'No document is open',
   errTabClosed: 'The tab was closed',
   errExportOutdated: 'The document on screen changed; no PDF was exported',
   errTikzOutdated: 'The document on screen changed; TikZ was not run',
+  errOutdated: 'The document on screen changed',
+  errTooDeep:
+    'This document nests unusually deeply ({depth} levels). Opening it could leave the application unresponsive for a long time.',
   errSettingsNotSaved: 'Cannot save the settings',
   errSettingsNotOpened: 'Cannot open the settings file',
   errCannotRead: 'Cannot read this file',
@@ -312,6 +337,17 @@ export function t(id: MessageId, params: Record<string, string | number> = {}): 
   );
 }
 
+/** A size in bytes, for people: `512 KB`, `75.4 MB`, `1.2 GB`. */
+export function sizeText(bytes: number, unit?: 'KB'): string {
+  const KB = 1024;
+  const MB = KB * 1024;
+  const GB = MB * 1024;
+  const fixed = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+  if (unit === 'KB' || bytes < MB) return `${Math.ceil(bytes / KB).toLocaleString()} KB`;
+  if (bytes < GB) return `${fixed(bytes / MB)} MB`;
+  return `${fixed(bytes / GB)} GB`;
+}
+
 /** Appends what the system said, if anything. */
 const withDetail = (text: string, detail: unknown) =>
   typeof detail === 'string' && detail.trim() ? `${text}${t('detailSeparator')}${detail}` : text;
@@ -321,6 +357,8 @@ const ERROR_IDS: Record<string, MessageId> = {
   tabClosed: 'errTabClosed',
   exportOutdated: 'errExportOutdated',
   tikzOutdated: 'errTikzOutdated',
+  outdated: 'errOutdated',
+  tooDeep: 'errTooDeep',
   settingsNotSaved: 'errSettingsNotSaved',
   settingsNotOpened: 'errSettingsNotOpened',
   cannotRead: 'errCannotRead',

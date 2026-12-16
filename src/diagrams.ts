@@ -1,7 +1,7 @@
 // Diagram placeholders: drawing the frontend ones, applying what the backend
 // sends for the others, and math. Every library is loaded on first use.
 
-import { diagramErrorText, errorText, t } from './i18n';
+import { diagramErrorText, errorText, sizeText, t } from './i18n';
 import './styles/diagrams.css';
 
 export type Theme = 'light' | 'dark';
@@ -40,6 +40,8 @@ export const hooks: {
   onConsent?: (root: HTMLElement, always: boolean) => void;
   /** The user asked for the settings file. */
   onOpenSettings?: () => void;
+  /** The user asked to draw `el`, a diagram of the page in `root` that waited for its size. */
+  onDrawLarge?: (root: HTMLElement, el: HTMLElement) => void;
 } = {};
 
 export const loaders: Record<string, () => Promise<Renderer>> = {
@@ -170,6 +172,47 @@ function askConsent(root: HTMLElement, el: HTMLElement, takeFocus = true): void 
   if (takeFocus && !root.querySelector('.diagram-consent :focus')) no.focus({ preventScroll: true });
 }
 
+// Large diagrams wait until the user asks: drawing one can hold up the
+// window, and nothing can stop a drawing once it started.
+
+/** The size of each waiting box's source, kept to say it again in another language. */
+const largeSizes = new WeakMap<HTMLElement, number>();
+let largeIds = 0;
+
+/** The size of `text` in UTF-8, as the backend counts it. */
+export function utf8Length(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/** Asks before drawing `el`, whose source is `bytes` long. */
+function askLarge(root: HTMLElement, el: HTMLElement, bytes: number): void {
+  sourceOf(el);
+  largeSizes.set(el, bytes);
+  const size = sizeText(bytes, 'KB');
+  const box = node('div', 'diagram-box diagram-large');
+  // What paper says in its place.
+  box.dataset.printNote = t('diagramLargeNotDrawn', { size });
+  const message = node('p', 'diagram-message', t('diagramLarge', { size }));
+  message.id = `diagram-large-${++largeIds}`;
+  const draw = button('diagram-draw', t('diagramDrawAnyway'), () => hooks.onDrawLarge?.(root, el));
+  draw.setAttribute('aria-describedby', message.id);
+  box.append(message, draw);
+  el.dataset.state = 'large';
+  el.replaceChildren(box);
+}
+
+/**
+ * The user asked to draw `el`, which waited for its size: a frontend diagram
+ * is drawn here, a backend one waits for its result like any other.
+ */
+export async function drawLargeDiagram(el: HTMLElement, theme: Theme, l: typeof loaders = loaders): Promise<void> {
+  if (el.dataset.state !== 'large') return;
+  // Should drawing it fail, the box must not ask again.
+  el.dataset.released = '';
+  setPending(el);
+  if (isFrontend(el, l)) await draw(el, theme, l[el.dataset.lang ?? '']);
+}
+
 // Frontend diagrams.
 
 /** The newest drawing of each box; an older one that finishes late is dropped. */
@@ -201,13 +244,36 @@ function isFrontend(el: HTMLElement, l: typeof loaders): boolean {
 
 /**
  * Labels every waiting placeholder under `root` and draws those of the frontend
- * languages. The backend's stay waiting for `applyBackendResult`.
+ * languages. The backend's stay waiting for `applyBackendResult`. A diagram
+ * whose source is longer than `limit` bytes (the backend's, from the page it
+ * sent) asks first; the backend marks its own such boxes with `data-large`.
  */
-export async function renderFrontendDiagrams(root: HTMLElement, theme: Theme, l: typeof loaders = loaders): Promise<void> {
+export async function renderFrontendDiagrams(
+  root: HTMLElement,
+  theme: Theme,
+  l: typeof loaders = loaders,
+  limit = Infinity,
+): Promise<void> {
   const drawings: Promise<void>[] = [];
   for (const el of root.querySelectorAll<HTMLElement>('.diagram[data-state="pending"]')) {
+    if (el.dataset.id !== undefined) {
+      const large = Number(el.dataset.large);
+      if (el.dataset.large !== undefined && large > 0) askLarge(root, el, large);
+      else setPending(el);
+      continue;
+    }
+    if (!isFrontend(el, l)) {
+      setPending(el);
+      continue;
+    }
+    // Measured here, not taken from the page: raw HTML can fake a box.
+    const bytes = utf8Length(sourceOf(el)?.textContent ?? '');
+    if (bytes > limit) {
+      askLarge(root, el, bytes);
+      continue;
+    }
     setPending(el);
-    if (isFrontend(el, l)) drawings.push(draw(el, theme, l[el.dataset.lang ?? '']));
+    drawings.push(draw(el, theme, l[el.dataset.lang ?? '']));
   }
   await Promise.all(drawings);
 }
@@ -216,7 +282,8 @@ export async function renderFrontendDiagrams(root: HTMLElement, theme: Theme, l:
 export async function redrawFrontendDiagrams(root: HTMLElement, theme: Theme, l: typeof loaders = loaders): Promise<void> {
   const drawings: Promise<void>[] = [];
   for (const el of root.querySelectorAll<HTMLElement>('.diagram[data-state]')) {
-    if (!isFrontend(el, l)) continue;
+    // One still waiting for the user stays so.
+    if (!isFrontend(el, l) || el.dataset.state === 'large') continue;
     // Keeps the page from jumping while the box only holds its label.
     el.style.minHeight = `${el.offsetHeight}px`;
     setPending(el);
@@ -280,6 +347,10 @@ export function relabelDiagrams(root: HTMLElement): void {
       if (error) showError(el, error);
     } else if (state === 'skipped') {
       showSkipped(el);
+    } else if (state === 'large') {
+      const hadFocus = el.contains(document.activeElement);
+      askLarge(root, el, largeSizes.get(el) ?? 0);
+      if (hadFocus) el.querySelector('button')?.focus({ preventScroll: true });
     } else if (state === 'consent') {
       // The answer that had the focus keeps it; nothing else takes it.
       const focused = [...el.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement);

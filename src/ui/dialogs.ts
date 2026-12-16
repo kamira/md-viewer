@@ -12,33 +12,74 @@ const node = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', tex
   return el;
 };
 
-/** A modal dialog with a title, `body` and a close button; Esc closes it too. */
-export function showDialog(shell: Shell, title: string, body: Node[]): HTMLDialogElement {
+/**
+ * Shows a modal dialog with a title, `body` and `actions`, and focuses `focus`.
+ * Esc closes it. A dialog already open is closed first.
+ */
+function openDialog(shell: Shell, title: string, body: Node[], actions: HTMLButtonElement[], focus: HTMLElement): HTMLDialogElement {
   const dialog = node('dialog', 'app-dialog');
   const heading = node('h2', 'dialog-title', title);
   heading.id = 'dialog-title';
   dialog.setAttribute('aria-labelledby', heading.id);
-  const close = node('button', 'dialog-close', t('close'));
-  close.type = 'button';
-  close.addEventListener('click', () => {
-    if (dialog.close) dialog.close();
-    else dialog.dispatchEvent(new Event('close'));
-  });
-  const actions = node('div', 'dialog-actions');
-  actions.append(close);
-  dialog.append(heading, ...body, actions);
+  const row = node('div', 'dialog-actions');
+  row.append(...actions);
+  dialog.append(heading, ...body, row);
   // Whoever had the focus gets it back.
   const before = document.activeElement;
   dialog.addEventListener('close', () => {
     dialog.remove();
     if (before instanceof HTMLElement && before.isConnected) before.focus();
   });
-  shell.root.querySelector('.app-dialog')?.remove();
+  // Its own `close` handler settles what it was asked.
+  shell.root.querySelector('.app-dialog')?.dispatchEvent(new Event('close'));
   shell.root.append(dialog);
   if (dialog.showModal) dialog.showModal();
   else dialog.open = true;
-  close.focus();
+  focus.focus();
   return dialog;
+}
+
+function closeDialog(dialog: HTMLDialogElement): void {
+  if (dialog.close) dialog.close();
+  else dialog.dispatchEvent(new Event('close'));
+}
+
+function dialogButton(className: string, text: string, onClick: () => void): HTMLButtonElement {
+  const button = node('button', className, text);
+  button.type = 'button';
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+/** A modal dialog with a title, `body` and a close button; Esc closes it too. */
+export function showDialog(shell: Shell, title: string, body: Node[]): HTMLDialogElement {
+  let dialog: HTMLDialogElement | undefined;
+  const close = dialogButton('dialog-close', t('close'), () => dialog && closeDialog(dialog));
+  dialog = openDialog(shell, title, body, [close], close);
+  return dialog;
+}
+
+/**
+ * Asks what to do with `name`, a document that nests `depth` deep: true to
+ * show its text as it is, false (also Esc, or another dialog) to leave it.
+ */
+export function askTooDeep(shell: Shell, name: string, depth: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let plain = false;
+    let dialog: HTMLDialogElement | undefined;
+    const answer = (value: boolean) => {
+      plain = value;
+      if (dialog) closeDialog(dialog);
+    };
+    const message = node('p', 'dialog-message', t('tooDeep', { n: depth.toLocaleString() }));
+    message.id = 'dialog-message';
+    const show = dialogButton('dialog-plain', t('showPlain'), () => answer(true));
+    // The safer answer has the focus.
+    const cancel = dialogButton('dialog-cancel', t('cancel'), () => answer(false));
+    dialog = openDialog(shell, name, [message], [show, cancel], cancel);
+    dialog.setAttribute('aria-describedby', message.id);
+    dialog.addEventListener('close', () => resolve(plain));
+  });
 }
 
 const SHORTCUTS: [keys: string, what: MessageId][] = [
