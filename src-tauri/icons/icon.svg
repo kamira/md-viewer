@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <!-- md-viewer app icon: a page with a folded corner carrying "M↓".
-       Drawn on a 64-unit grid so every edge falls on a pixel boundary at 16x16. -->
+       Drawn on a 64-unit grid, so its horizontal and vertical edges fall on
+       pixel boundaries at 16x16; the slanted ones cannot. -->
   <!-- page -->
   <path d="M128 64 H768 L960 256 V896 Q960 960 896 960 H128 Q64 960 64 896 V128 Q64 64 128 64 Z" fill="#3b5bdb"/>
   <!-- folded corner -->
