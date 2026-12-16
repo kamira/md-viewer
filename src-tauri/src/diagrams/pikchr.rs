@@ -8,7 +8,7 @@ pub fn render(source: &str) -> Result<String, DiagramError> {
     // The default flags report errors as plain text.
     Pikchr::render(source, None, PikchrFlags::default())
         .map(|svg| sized(svg.rendered()))
-        .map_err(|message| DiagramError::Failed { message })
+        .map_err(|detail| DiagramError::Failed { detail })
 }
 
 /// Pikchr gives its drawing a `viewBox` and no size, which makes it as wide as

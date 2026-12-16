@@ -106,9 +106,7 @@ fn is_remote(path: &str) -> bool {
 }
 
 fn refuse(path: &str) -> DiagramError {
-    DiagramError::Failed {
-        message: format!("不允許的引用路徑：{path}"),
-    }
+    DiagramError::RefRefused { path: path.into() }
 }
 
 #[cfg(test)]
@@ -118,9 +116,7 @@ mod tests {
     fn refused(result: Result<(), DiagramError>, path: &str) {
         assert_eq!(
             result,
-            Err(DiagramError::Failed {
-                message: format!("不允許的引用路徑：{path}")
-            }),
+            Err(DiagramError::RefRefused { path: path.into() }),
             "{path}"
         );
     }

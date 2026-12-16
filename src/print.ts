@@ -2,15 +2,24 @@
 // then the system's print dialog or the backend's PDF writer.
 
 import { pendingCount } from './diagrams';
+import { errorText, language, t } from './i18n';
 import { fileName } from './nav';
 import './styles/print.css';
 import { showToast, type Shell } from './ui/shell';
 
+/** The tab on screen: the only one printed or exported. */
+export interface PrintedTab {
+  tab: number;
+  path: string;
+  /** Its rendered page. */
+  page: HTMLElement;
+}
+
 /** Everything outside the page that printing needs. */
 export interface PrintHost {
   shell: Shell;
-  /** The document on screen. */
-  currentPath(): string | undefined;
+  /** The tab on screen, if it shows a document. */
+  current(): PrintedTab | undefined;
   /** Shows the page light, redrawing what needs it, or as it was. */
   setPrinting(on: boolean): void;
   invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
@@ -52,10 +61,10 @@ export function waitForDiagrams(root: HTMLElement, onProgress: (n: number) => vo
   });
 }
 
-/** Waits for the diagrams behind a dialog; false if the user cancelled. */
-async function diagramsReady(): Promise<boolean> {
+/** Waits for the diagrams of `page` behind a dialog; false if the user cancelled. */
+async function diagramsReady(page: HTMLElement): Promise<boolean> {
   const { shell } = host;
-  if (pendingCount(shell.document) === 0) return true;
+  if (pendingCount(page) === 0) return true;
 
   const abort = new AbortController();
   let cancelled = false;
@@ -73,7 +82,7 @@ async function diagramsReady(): Promise<boolean> {
     element.addEventListener('click', onClick);
     return element;
   };
-  dialog.append(message, button('不等了，直接輸出', () => stop(false)), button('取消', () => stop(true)));
+  dialog.append(message, button(t('outputNow'), () => stop(false)), button(t('cancel'), () => stop(true)));
   // Escape.
   dialog.addEventListener('cancel', (event) => {
     event.preventDefault();
@@ -84,7 +93,7 @@ async function diagramsReady(): Promise<boolean> {
   else dialog.open = true;
 
   try {
-    await waitForDiagrams(shell.document, (n) => (message.textContent = `等待 ${n} 張圖表完成…`), abort.signal);
+    await waitForDiagrams(page, (n) => (message.textContent = t('waitDiagrams', { n })), abort.signal);
   } catch (error) {
     if (!abort.signal.aborted) throw error;
   } finally {
@@ -101,11 +110,11 @@ function systemPrint(): Promise<void> {
   });
 }
 
-/** Runs `output` on the light page, once the diagrams are ready. */
-async function asPrinted(output: () => Promise<void>): Promise<void> {
+/** Runs `output` on the light page, once the diagrams of `page` are ready. */
+async function asPrinted(page: HTMLElement, output: () => Promise<void>): Promise<void> {
   host.setPrinting(true);
   try {
-    if (await diagramsReady()) await output();
+    if (await diagramsReady(page)) await output();
   } finally {
     host.setPrinting(false);
   }
@@ -118,40 +127,54 @@ async function exclusively(job: () => Promise<void>): Promise<void> {
   try {
     await job();
   } catch (error) {
-    showToast(host.shell, String(error));
+    showToast(host.shell, errorText(error));
   } finally {
     busy = false;
   }
 }
 
+/** Prints the tab on screen. */
 export async function printDocument(): Promise<void> {
-  if (host.currentPath() === undefined) return;
-  await exclusively(() => asPrinted(systemPrint));
-}
-
-export async function exportPdf(currentPath: string): Promise<void> {
+  const shown = host.current();
+  if (shown === undefined) return;
   await exclusively(() =>
-    asPrinted(async () => {
-      // The keyboard and the file watcher work behind the dialog.
-      if (host.currentPath() !== currentPath) throw '畫面上的文件已變更，未匯出 PDF';
-      let written: unknown;
-      try {
-        // The backend asks for the file: the page does not get to name one.
-        written = await host.invoke('export_pdf');
-      } catch (error) {
-        if (error !== 'unsupported') throw error;
-        return systemPrint();
-      }
-      if (typeof written === 'string') exported(written);
+    asPrinted(shown.page, async () => {
+      // The keyboard, a later launch and the file watcher work behind the dialog.
+      const now = host.current();
+      if (now?.tab !== shown.tab || now.path !== shown.path) throw t('printOutdated');
+      return systemPrint();
     }),
   );
 }
 
-function exported(path: string): void {
-  const attempt = (work: Promise<unknown>) => void work.catch((error) => showToast(host.shell, String(error)));
-  showToast(host.shell, `已匯出 ${fileName(path)}`, [
-    // The backend opens it: the page may not open paths itself.
-    ['開啟', () => attempt(host.invoke('open_file', { path }))],
-    ['顯示於資料夾', () => attempt(host.reveal(path))],
+/** Exports `tab`, which shows `path`, while it is the one on screen. */
+export async function exportPdf(tab: number, path: string): Promise<void> {
+  const shown = host.current();
+  if (shown?.tab !== tab) return;
+  await exclusively(() =>
+    asPrinted(shown.page, async () => {
+      // The keyboard and the file watcher work behind the dialog.
+      const now = host.current();
+      if (now?.tab !== tab || now.path !== path) throw { code: 'exportOutdated' };
+      let written: unknown;
+      try {
+        // The backend asks for the file: the page does not get to name one.
+        // Its dialog speaks the interface language.
+        written = await host.invoke('export_pdf', { tab, language: language() });
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code !== 'unsupported') throw error;
+        return systemPrint();
+      }
+      if (typeof written === 'string') exported(tab, written);
+    }),
+  );
+}
+
+function exported(tab: number, path: string): void {
+  const attempt = (work: Promise<unknown>) => void work.catch((error) => showToast(host.shell, errorText(error)));
+  showToast(host.shell, t('exported', { name: fileName(path) }), [
+    // The backend opens it, for the tab that wrote it: the page may not open paths itself.
+    [t('openFile'), () => attempt(host.invoke('open_file', { tab, path }))],
+    [t('revealInFolder'), () => attempt(host.reveal(path))],
   ]);
 }

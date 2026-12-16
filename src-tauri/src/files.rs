@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 const PASSIVE: &str = "md markdown mdown mkd txt log csv tsv json xml yaml yml toml pdf png jpg jpeg \
     gif webp bmp ico mp3 wav ogg mp4 webm mkv docx xlsx pptx odt ods odp zip 7z";
 
-pub const NOT_LOCAL: &str = "不開啟本機磁碟以外的檔案";
+use crate::error::AppError;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
@@ -53,12 +53,14 @@ fn is_passive(path: &Path) -> bool {
 
 /// Decides for the file at `path`. The one to open is returned by its real
 /// name, extension included, so that the shell has nothing to guess.
-pub fn action_for(path: &Path) -> Result<Action, String> {
+pub fn action_for(path: &Path) -> Result<Action, AppError> {
     // Before anything touches it: looking at `\\host\…` contacts the host.
     if !is_local(path) {
-        return Err(NOT_LOCAL.into());
+        return Err(AppError::NotLocal);
     }
-    let missing = |_| format!("找不到 {}", path.display());
+    let missing = |_| AppError::NotFound {
+        path: path.display().to_string(),
+    };
     let own = fs::symlink_metadata(path).map_err(missing)?;
     if own.is_symlink() {
         return Ok(Action::Reveal(path.to_path_buf()));
@@ -66,7 +68,7 @@ pub fn action_for(path: &Path) -> Result<Action, String> {
     let real = plain(fs::canonicalize(path).map_err(missing)?);
     // A linked folder on the way may lead off the machine.
     if !is_local(&real) {
-        return Err(NOT_LOCAL.into());
+        return Err(AppError::NotLocal);
     }
     Ok(if own.is_file() && is_passive(&real) {
         Action::Open(real)
@@ -199,7 +201,7 @@ mod tests {
         ] {
             assert_eq!(
                 action_for(Path::new(&path)),
-                Err(NOT_LOCAL.into()),
+                Err(AppError::NotLocal),
                 "{path}"
             );
         }

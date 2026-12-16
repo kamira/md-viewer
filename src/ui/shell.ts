@@ -1,22 +1,27 @@
-// The window around the document (design 7b): toolbar, contents, status bar,
-// the empty screen and short notices.
+// The window around the documents (design 7b, and v0.2.0's tabs): menu bar,
+// toolbar, tab row, contents, status bar, the empty screen and short notices.
+
+import { t } from '../i18n';
 
 export interface Shell {
   root: HTMLElement;
+  /** Holds the menu bar. */
+  menuBar: HTMLElement;
   back: HTMLButtonElement;
   forward: HTMLButtonElement;
   tocButton: HTMLButtonElement;
-  openButton: HTMLButtonElement;
   themeButton: HTMLButtonElement;
   printButton: HTMLButtonElement;
   exportButton: HTMLButtonElement;
+  /** One tab per document, under the toolbar. */
+  tabRow: HTMLElement;
   tocPane: HTMLElement;
+  tocTitle: HTMLElement;
+  /** Holds each tab's contents list; only the current one is shown. */
   tocList: HTMLElement;
   divider: HTMLElement;
-  /** The part that scrolls. */
+  /** Holds each tab's scrolling page, and the empty screen. */
   content: HTMLElement;
-  /** Holds the rendered page, and nothing of the application's. */
-  document: HTMLElement;
   empty: HTMLElement;
   statusRefresh: HTMLElement;
   statusDiagrams: HTMLElement;
@@ -27,25 +32,26 @@ export interface Shell {
 const TOC_MIN = 120;
 const TOC_MAX = 600;
 
+// The words are put in by `labelShell`, in the interface language.
 const MARKUP = `
+<div class="menubar" data-el="menuBar"></div>
 <header class="toolbar">
-  <button type="button" data-el="back" title="上一頁 (Alt+←)" aria-label="上一頁" disabled>←</button>
-  <button type="button" data-el="forward" title="下一頁 (Alt+→)" aria-label="下一頁" disabled>→</button>
-  <button type="button" data-el="tocButton">目錄</button>
-  <button type="button" data-el="openButton" title="開啟 (Ctrl+O)">開啟</button>
+  <button type="button" data-el="back" disabled>←</button>
+  <button type="button" data-el="forward" disabled>→</button>
+  <button type="button" data-el="tocButton"></button>
   <span class="spacer"></span>
   <button type="button" data-el="themeButton"></button>
-  <button type="button" data-el="printButton" title="列印 (Ctrl+P)" disabled>列印</button>
-  <button type="button" data-el="exportButton" title="匯出 PDF (Ctrl+Shift+E)" disabled>匯出 PDF</button>
+  <button type="button" data-el="printButton" disabled></button>
+  <button type="button" data-el="exportButton" disabled></button>
 </header>
+<div class="tabs" role="tablist" data-el="tabRow" hidden></div>
 <div class="panes">
   <aside class="toc" data-el="tocPane">
-    <div class="toc-title">目錄</div>
-    <nav data-el="tocList"></nav>
+    <div class="toc-title" data-el="tocTitle"></div>
+    <div class="toc-lists" data-el="tocList"></div>
   </aside>
   <div class="divider" data-el="divider"></div>
   <main class="content" data-el="content">
-    <article class="markdown-body" data-el="document"></article>
     <div class="empty" data-el="empty" hidden></div>
   </main>
 </div>
@@ -65,7 +71,26 @@ export function createShell(root: HTMLElement): Shell {
   const parts = Object.fromEntries(
     [...root.querySelectorAll<HTMLElement>('[data-el]')].map((el) => [el.dataset.el, el]),
   );
-  return { root, ...parts } as unknown as Shell;
+  const shell = { root, ...parts } as unknown as Shell;
+  labelShell(shell);
+  return shell;
+}
+
+/** Puts the shell's own words in, in the interface language. */
+export function labelShell(shell: Shell): void {
+  const label = (el: HTMLElement, name: string, title = name) => {
+    el.setAttribute('aria-label', name);
+    el.title = title;
+  };
+  label(shell.back, t('back'), t('backTitle'));
+  label(shell.forward, t('forward'), t('forwardTitle'));
+  shell.tocButton.textContent = t('toc');
+  shell.printButton.textContent = t('print');
+  shell.printButton.title = t('printTitle');
+  shell.exportButton.textContent = t('exportPdf');
+  shell.exportButton.title = t('exportTitle');
+  shell.tabRow.setAttribute('aria-label', t('tabs'));
+  shell.tocTitle.textContent = t('toc');
 }
 
 export function setTocWidth(shell: Shell, width: number): number {
@@ -98,7 +123,11 @@ export function resizableToc(shell: Shell, done: (width: number) => void): void 
 export function showEmpty(shell: Shell, recent: string[], open: (path: string) => void): void {
   const heading = document.createElement('p');
   heading.className = 'empty-hint';
-  heading.textContent = '拖放 .md 檔到這裡，或按 Ctrl+O 開啟';
+  heading.textContent = t('emptyHint');
+  const title = document.createElement('p');
+  title.className = 'empty-recent';
+  title.textContent = t('emptyRecent');
+  title.hidden = recent.length === 0;
   const list = document.createElement('ul');
   list.append(
     ...recent.map((path) => {
@@ -111,7 +140,7 @@ export function showEmpty(shell: Shell, recent: string[], open: (path: string) =
       return item;
     }),
   );
-  shell.empty.replaceChildren(heading, list);
+  shell.empty.replaceChildren(heading, title, list);
   shell.empty.hidden = false;
 }
 

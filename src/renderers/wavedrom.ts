@@ -4,6 +4,7 @@ import JSON5 from 'json5';
 import { onml, renderAny, waveSkin } from 'wavedrom';
 import darkSkin from 'wavedrom/skins/dark.js';
 import type { Renderer } from '../diagrams';
+import { t } from '../i18n';
 
 const skins = { light: waveSkin, dark: { default: darkSkin.dark } };
 
@@ -47,7 +48,7 @@ function clean(element: Element): void {
 function sanitized(markup: string): Element {
   // The HTML parser, because labels may use entities such as `&nbsp;`.
   const svg = new DOMParser().parseFromString(markup, 'text/html').body.firstElementChild;
-  if (svg?.localName !== 'svg') throw new Error('WaveDrom 沒有輸出 SVG');
+  if (svg?.localName !== 'svg') throw new Error(t('wavedromNoSvg'));
   clean(svg);
   clearSheet(svg);
   return svg;
@@ -69,7 +70,7 @@ function clearSheet(svg: Element): void {
 const render: Renderer = async (src, el, theme) => {
   const source = JSON5.parse(src);
   if (!source?.signal && !source?.assign && !source?.reg) {
-    throw new Error('WaveJSON 需要 signal、assign 或 reg');
+    throw new Error(t('wavedromNoSignal'));
   }
   // The number keeps the ids of the drawings on a page apart.
   const svg = onml.stringify(renderAny(drawings++, source, skins[theme]));

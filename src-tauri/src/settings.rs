@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 const MAX_RECENT_FILES: usize = 10;
 
@@ -16,10 +16,37 @@ pub enum Theme {
     Dark,
 }
 
+/// The interface language. `System` follows the system's: Chinese for `zh*`,
+/// English otherwise (decided by the page, which knows the system language).
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Language {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "zh-TW")]
+    ZhTw,
+    #[serde(rename = "en")]
+    En,
+}
+
+/// Anything but a known language is `System`, so a hand-edited file keeps
+/// the rest of its settings.
+impl<'de> Deserialize<'de> for Language {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(match value.as_str() {
+            Some("zh-TW") => Language::ZhTw,
+            Some("en") => Language::En,
+            _ => Language::System,
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    pub language: Language,
     pub tools: ToolPaths,
     pub plantuml_layout: String,
     pub tikz_cjk_font: String,
@@ -36,6 +63,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: Theme::System,
+            language: Language::System,
             tools: ToolPaths::default(),
             plantuml_layout: "smetana".into(),
             tikz_cjk_font: "Microsoft JhengHei".into(),
@@ -223,6 +251,7 @@ mod tests {
         assert!(s.toc_visible);
         assert!(s.recent_files.is_empty());
         assert!(s.tikz_trusted_docs.is_empty());
+        assert_eq!(s.language, Language::System);
     }
 
     fn touch(path: &Path) -> PathBuf {
@@ -244,6 +273,32 @@ mod tests {
         for bad in ["{not json", "", r#"{"diagram_timeout_secs":"soon"}"#] {
             fs::write(&path, bad).unwrap();
             assert_defaults(&load_from(&path));
+        }
+    }
+
+    #[test]
+    fn unknown_language_falls_back_to_system() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for bad in [r#""fr""#, "3", "null", r#""ZH-TW""#, "{}"] {
+            fs::write(&path, format!(r#"{{"language":{bad},"toc_width":300}}"#)).unwrap();
+            let s = load_from(&path);
+            assert_eq!(s.language, Language::System, "{bad}");
+            assert_eq!(s.toc_width, 300, "{bad}");
+        }
+        fs::write(&path, "{}").unwrap();
+        assert_eq!(load_from(&path).language, Language::System);
+    }
+
+    #[test]
+    fn language_round_trips() {
+        for (language, json) in [
+            (Language::System, r#""system""#),
+            (Language::ZhTw, r#""zh-TW""#),
+            (Language::En, r#""en""#),
+        ] {
+            assert_eq!(serde_json::to_string(&language).unwrap(), json);
+            assert_eq!(serde_json::from_str::<Language>(json).unwrap(), language);
         }
     }
 

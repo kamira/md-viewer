@@ -1,5 +1,6 @@
 // Connects the viewer to Tauri and to the window's events.
 
+import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -24,22 +25,29 @@ const viewer = new Viewer(shell, {
   setTitle: (title) => void appWindow.setTitle(title),
   prefersDark: () => dark.matches,
   now: () => new Date(),
+  systemLanguage: () => navigator.language,
+  exit: () => void appWindow.close(),
+  appVersion: () => getVersion(),
 });
 
 initPrinting({
   shell,
-  currentPath: () => viewer.path,
+  current: () => viewer.printed(),
   setPrinting: (on) => viewer.setPrinting(on),
   invoke,
   reveal: (path) => revealItemInDir(path),
 });
 shell.printButton.addEventListener('click', () => void printDocument());
 shell.exportButton.addEventListener('click', () => {
-  if (viewer.path !== undefined) void exportPdf(viewer.path);
+  const shown = viewer.printed();
+  if (shown) void exportPdf(shown.tab, shown.path);
 });
 
 installLinkHandler(document, (href) => void viewer.followLink(href));
-document.addEventListener('keydown', (event) => viewer.handleKey(event));
+// Key up too: Alt alone, pressed and let go, goes to the menu bar.
+for (const type of ['keydown', 'keyup'] as const) {
+  document.addEventListener(type, (event) => viewer.handleKey(event));
+}
 for (const type of ['mousedown', 'mouseup'] as const) {
   document.addEventListener(type, (event) => viewer.handleMouseButton(event));
 }
@@ -48,7 +56,11 @@ dark.addEventListener('change', () => viewer.systemThemeChanged());
 async function start(): Promise<void> {
   // Listen first: opening a document can send events at once.
   await appWindow.listen<BackendResult>('diagram-ready', (event) => viewer.onDiagramReady(event.payload));
-  await appWindow.listen<{ path: string }>('document-changed', (event) => viewer.onDocumentChanged(event.payload.path));
+  await appWindow.listen<{ tab: number; path: string }>('document-changed', (event) =>
+    viewer.onDocumentChanged(event.payload.tab, event.payload.path),
+  );
+  // A later launch of the application left a file to open.
+  await appWindow.listen('open-requested', () => void viewer.openRequested());
   await appWindow.onDragDropEvent((event) => {
     if (event.payload.type === 'drop') viewer.openDropped(event.payload.paths);
   });

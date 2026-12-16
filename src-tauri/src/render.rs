@@ -12,7 +12,7 @@ use syntect::html::{ClassStyle, ClassedHTMLGenerator};
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
 
-use crate::sanitize::sanitize_html;
+use crate::sanitize::sanitize_html_keeping;
 
 /// Fence languages the frontend draws. `math` is left to comrak.
 const FRONTEND_LANGS: [&str; 6] = [
@@ -114,7 +114,7 @@ pub fn render(markdown: &str, ctx: &RenderCtx) -> Rendered {
     let _ = format_html(root, &options, &mut html);
 
     Rendered {
-        html: sanitize_html(&html),
+        html: sanitize_html_keeping(&html, &ctx.image_url_base),
         toc,
         jobs,
         images,

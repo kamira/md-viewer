@@ -3,43 +3,55 @@ import { describe, expect, it } from 'vitest';
 import { classifyHref, History, installLinkHandler } from '../nav';
 
 describe('History', () => {
-  const entry = (path: string) => ({ path, scrollY: 0 });
+  const at = (fragment: string) => ({ fragment, scrollY: 0 });
 
   it('goes back and forward in order', () => {
     const h = new History();
-    expect([h.canBack(), h.canForward(), h.back(), h.forward()]).toEqual([false, false, undefined, undefined]);
-    h.push(entry('a'));
+    expect([h.canBack(), h.canForward(), h.back(), h.forward(), h.current()]).toEqual([
+      false,
+      false,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    h.push({ scrollY: 0 });
     expect(h.canBack()).toBe(false);
-    h.push(entry('b'));
-    h.push({ path: 'c', fragment: 'f', scrollY: 0 });
-    expect(h.back()?.path).toBe('b');
-    expect(h.back()?.path).toBe('a');
+    h.push(at('b'));
+    h.push({ fragment: 'c', scrollY: 7 });
+    expect(h.back()?.fragment).toBe('b');
+    expect(h.back()).toEqual({ scrollY: 0 });
     expect(h.back()).toBeUndefined();
-    expect(h.forward()?.path).toBe('b');
-    expect(h.forward()).toEqual({ path: 'c', fragment: 'f', scrollY: 0 });
+    expect(h.forward()?.fragment).toBe('b');
+    expect(h.forward()).toEqual({ fragment: 'c', scrollY: 7 });
     expect(h.canForward()).toBe(false);
   });
 
   it('forgets the forward entries on push', () => {
     const h = new History();
-    h.push(entry('a'));
-    h.push(entry('b'));
+    h.push(at('a'));
+    h.push(at('b'));
     h.back();
-    h.push(entry('c'));
+    h.push(at('c'));
     expect(h.canForward()).toBe(false);
-    expect(h.back()?.path).toBe('a');
-    expect(h.forward()?.path).toBe('c');
+    expect(h.back()?.fragment).toBe('a');
+    expect(h.forward()?.fragment).toBe('c');
   });
 
-  it('brings the updated scroll position back', () => {
+  it('lets the current entry be changed in place, and hands out copies', () => {
     const h = new History();
-    h.updateScroll(5);
-    h.push(entry('a'));
-    h.updateScroll(120);
-    h.push(entry('b'));
-    h.updateScroll(40);
-    expect(h.back()?.scrollY).toBe(120);
-    expect(h.forward()?.scrollY).toBe(40);
+    h.push(at('a'));
+    h.current()!.scrollY = 120;
+    h.push(at('b'));
+    h.back()!.scrollY = 999;
+    expect(h.current()).toEqual({ fragment: 'a', scrollY: 120 });
+  });
+
+  it('starts over with one entry on reset', () => {
+    const h = new History();
+    h.push(at('a'));
+    h.push(at('b'));
+    h.reset({ scrollY: 0 });
+    expect([h.canBack(), h.canForward(), h.current()]).toEqual([false, false, { scrollY: 0 }]);
   });
 });
 

@@ -1,6 +1,7 @@
 // Diagram placeholders: drawing the frontend ones, applying what the backend
 // sends for the others, and math. Every library is loaded on first use.
 
+import { diagramErrorText, errorText, t } from './i18n';
 import './styles/diagrams.css';
 
 export type Theme = 'light' | 'dark';
@@ -8,14 +9,25 @@ export type Theme = 'light' | 'dark';
 /** Draws `src` into `el`, which is in the page so that it can be measured. */
 export type Renderer = (src: string, el: HTMLElement, theme: Theme) => Promise<void>;
 
+/** As the backend sends it: a kind and its values, no sentences. */
 export type DiagramError =
-  | { type: 'missingTool'; tool: string; hint: string }
-  | { type: 'failed'; message: string }
+  | { type: 'missingTool'; tool: string }
+  | { type: 'failed'; detail: string }
+  | { type: 'exitCode'; code: number }
+  | { type: 'tooLarge' }
+  | { type: 'invalidSvg' }
+  | { type: 'crashed' }
+  | { type: 'refRefused'; path: string }
+  | { type: 'tikzRefused'; token: string }
   | { type: 'timeout'; secs: number }
   | { type: 'consentRequired' };
 
+type ShownError = Exclude<DiagramError, { type: 'consentRequired' }>;
+
 /** The payload of the `diagram-ready` event. */
 export interface BackendResult {
+  /** The tab the backend drew it for. */
+  tab?: number;
   version: number;
   id: string;
   svg?: string | null;
@@ -24,8 +36,8 @@ export interface BackendResult {
 
 /** What the boxes ask of the application. */
 export const hooks: {
-  /** The user let TikZ run, once or from now on. */
-  onConsent?: (always: boolean) => void;
+  /** The user let the TikZ of the page in `root` run, once or from now on. */
+  onConsent?: (root: HTMLElement, always: boolean) => void;
   /** The user asked for the settings file. */
   onOpenSettings?: () => void;
 } = {};
@@ -53,9 +65,10 @@ const NAMES: Record<string, string> = {
   pikchr: 'Pikchr',
 };
 
-const CONSENT_QUESTION = '這份文件含 TikZ。編譯時會執行 TeX，可能讀取檔案或網路路徑。要執行嗎？';
-
 const nameOf = (el: HTMLElement) => NAMES[el.dataset.lang ?? ''] ?? el.dataset.lang ?? '';
+
+/** The error each box shows, kept to show it again in another language. */
+const errors = new WeakMap<HTMLElement, ShownError>();
 
 /** The source blocks, kept while a box shows something else. */
 const sources = new WeakMap<HTMLElement, Element | null>();
@@ -81,14 +94,14 @@ function button(className: string, text: string, onClick: () => void): HTMLButto
 
 function sourceDetails(el: HTMLElement): HTMLElement {
   const details = node('details', 'diagram-source');
-  details.append(node('summary', '', '顯示原始碼'));
+  details.append(node('summary', '', t('showSource')));
   const source = sourceOf(el);
   if (source) details.append(source);
   return details;
 }
 
 function waitingLabel(el: HTMLElement): HTMLElement {
-  return node('div', 'diagram-pending', `${nameOf(el)} 圖繪製中…`);
+  return node('div', 'diagram-pending', t('diagramDrawing', { name: nameOf(el) }));
 }
 
 function setPending(el: HTMLElement): void {
@@ -97,20 +110,15 @@ function setPending(el: HTMLElement): void {
   el.replaceChildren(waitingLabel(el));
 }
 
-function showError(el: HTMLElement, error: Exclude<DiagramError, { type: 'consentRequired' }>): void {
-  const name = nameOf(el);
-  const [title, body] =
-    error.type === 'missingTool'
-      ? [`${name} 圖無法顯示：找不到 ${error.tool}`, error.hint]
-      : error.type === 'timeout'
-        ? [`${name} 圖繪製逾時（${error.secs} 秒）`, '']
-        : [`${name} 圖繪製失敗`, error.message];
+function showError(el: HTMLElement, error: ShownError): void {
+  errors.set(el, error);
+  const [title, body] = diagramErrorText(nameOf(el), error);
 
   const box = node('div', 'diagram-box diagram-problem');
   box.append(node('strong', 'diagram-title', title));
   if (body) box.append(node('p', 'diagram-message', body));
   if (error.type === 'missingTool') {
-    box.append(button('diagram-link', '開啟設定檔', () => hooks.onOpenSettings?.()));
+    box.append(button('diagram-link', t('openSettings'), () => hooks.onOpenSettings?.()));
   }
   box.append(sourceDetails(el));
   el.dataset.state = 'error';
@@ -122,7 +130,7 @@ function showError(el: HTMLElement, error: Exclude<DiagramError, { type: 'consen
 
 function showSkipped(el: HTMLElement): void {
   const box = node('div', 'diagram-skipped');
-  box.append(node('span', 'diagram-title', '已略過 TikZ 圖'), sourceDetails(el));
+  box.append(node('span', 'diagram-title', t('tikzSkipped')), sourceDetails(el));
   el.dataset.state = 'skipped';
   el.replaceChildren(box);
 }
@@ -134,10 +142,11 @@ function answerConsent(root: HTMLElement, answer: 'allowed' | 'declined', always
     if (answer === 'allowed') setPending(el);
     else showSkipped(el);
   }
-  if (answer === 'allowed') hooks.onConsent?.(always);
+  if (answer === 'allowed') hooks.onConsent?.(root, always);
 }
 
-function askConsent(root: HTMLElement, el: HTMLElement): void {
+/** Asks about the TikZ in `el`; `takeFocus` is off when only relabelling. */
+function askConsent(root: HTMLElement, el: HTMLElement, takeFocus = true): void {
   // An answer already given settles a question that arrives after it, and a
   // late question never replaces a drawing.
   if (el.dataset.state !== 'pending') return;
@@ -146,17 +155,19 @@ function askConsent(root: HTMLElement, el: HTMLElement): void {
 
   sourceOf(el);
   const box = node('div', 'diagram-box diagram-consent');
-  const no = button('diagram-no', '不要', () => answerConsent(root, 'declined'));
+  // What paper says in its place.
+  box.dataset.printNote = t('tikzNotRun');
+  const no = button('diagram-no', t('tikzNo'), () => answerConsent(root, 'declined'));
   box.append(
-    node('p', 'diagram-message', CONSENT_QUESTION),
-    button('diagram-once', '執行一次', () => answerConsent(root, 'allowed', false)),
-    button('diagram-always', '這份文件一律允許', () => answerConsent(root, 'allowed', true)),
+    node('p', 'diagram-message', t('tikzQuestion')),
+    button('diagram-once', t('tikzOnce'), () => answerConsent(root, 'allowed', false)),
+    button('diagram-always', t('tikzAlways'), () => answerConsent(root, 'allowed', true)),
     no,
   );
   el.dataset.state = 'consent';
   el.replaceChildren(box);
   // Only one box can hold the focus; a later one does not take it.
-  if (!root.querySelector('.diagram-consent :focus')) no.focus({ preventScroll: true });
+  if (takeFocus && !root.querySelector('.diagram-consent :focus')) no.focus({ preventScroll: true });
 }
 
 // Frontend diagrams.
@@ -179,7 +190,7 @@ async function draw(el: HTMLElement, theme: Theme, load: () => Promise<Renderer>
     el.dataset.state = 'done';
   } catch (error) {
     if (drawn.get(el) !== turn) return;
-    showError(el, { type: 'failed', message: error instanceof Error ? error.message : String(error) });
+    showError(el, { type: 'failed', detail: errorText(error) });
   }
 }
 
@@ -237,21 +248,46 @@ export function applyBackendResult(root: HTMLElement, currentVersion: number, ms
   return targets.length > 0;
 }
 
-let early: BackendResult[] = [];
-
-/** Keeps a result whose page is not shown yet; see `flushBuffered`. */
-export function bufferBackendResult(msg: BackendResult): void {
-  early.push(msg);
+/** Keeps a result whose page is not shown yet in its tab's `buffer`; see `flushBuffered`. */
+export function bufferBackendResult(buffer: BackendResult[], msg: BackendResult): void {
+  buffer.push(msg);
 }
 
 /**
  * Call once the page of `currentVersion` is in `root`: applies the results held
- * for it, keeps the newer ones and drops the older ones.
+ * for it in `buffer`, keeps the newer ones and drops the older ones. Each tab
+ * has its own buffer, so one tab's page never drops another's results.
  */
-export function flushBuffered(root: HTMLElement, currentVersion: number): void {
-  const due = early.filter((msg) => msg.version === currentVersion);
-  early = early.filter((msg) => msg.version > currentVersion);
+export function flushBuffered(root: HTMLElement, currentVersion: number, buffer: BackendResult[]): void {
+  const due = buffer.filter((msg) => msg.version === currentVersion);
+  const kept = buffer.filter((msg) => msg.version > currentVersion);
+  buffer.splice(0, Infinity, ...kept);
   for (const msg of due) applyBackendResult(root, currentVersion, msg);
+}
+
+/**
+ * Puts the boxes under `root` into the interface language again: what they say
+ * while waiting, failed, skipped or asking. Drawings are not touched.
+ */
+export function relabelDiagrams(root: HTMLElement): void {
+  for (const el of root.querySelectorAll<HTMLElement>('.diagram[data-state]')) {
+    const state = el.dataset.state;
+    if (state === 'pending') {
+      const label = el.querySelector(':scope > .diagram-pending');
+      if (label) label.textContent = t('diagramDrawing', { name: nameOf(el) });
+    } else if (state === 'error') {
+      const error = errors.get(el);
+      if (error) showError(el, error);
+    } else if (state === 'skipped') {
+      showSkipped(el);
+    } else if (state === 'consent') {
+      // The answer that had the focus keeps it; nothing else takes it.
+      const focused = [...el.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement);
+      el.dataset.state = 'pending';
+      askConsent(root, el, false);
+      if (focused >= 0) el.querySelectorAll('button')[focused]?.focus({ preventScroll: true });
+    }
+  }
 }
 
 /** Draws the math comrak marked with `data-math-style`. */
