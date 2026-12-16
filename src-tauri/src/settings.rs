@@ -161,15 +161,6 @@ pub fn push_recent(s: &mut Settings, path: &str) {
     s.recent_files.truncate(MAX_RECENT_FILES);
 }
 
-/// Whether the recent file at `path` still exists; if not, it leaves the list.
-pub fn check_recent(s: &mut Settings, path: &str) -> bool {
-    let exists = Path::new(path).is_file();
-    if !exists {
-        s.recent_files.retain(|p| p != path);
-    }
-    exists
-}
-
 /// Whether the user chose to always run the TikZ of the document at `doc`, an
 /// absolute path.
 pub fn is_tikz_trusted(s: &Settings, doc: &Path) -> bool {
@@ -309,21 +300,6 @@ mod tests {
             assert_eq!(serde_json::to_string(&language).unwrap(), json);
             assert_eq!(serde_json::from_str::<Language>(json).unwrap(), language);
         }
-    }
-
-    #[test]
-    fn a_missing_recent_file_is_removed() {
-        let dir = tempdir().unwrap();
-        let here = touch(&dir.path().join("here.md"));
-        let here = here.to_string_lossy().into_owned();
-        let gone = dir.path().join("gone.md").to_string_lossy().into_owned();
-        let mut s = Settings {
-            recent_files: vec![gone.clone(), here.clone()],
-            ..Settings::default()
-        };
-        assert!(check_recent(&mut s, &here));
-        assert!(!check_recent(&mut s, &gone));
-        assert_eq!(s.recent_files, [here]);
     }
 
     #[test]

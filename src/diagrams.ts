@@ -145,7 +145,8 @@ function answerConsent(root: HTMLElement, answer: 'allowed' | 'declined', always
   if (answer === 'allowed') hooks.onConsent?.(root, always);
 }
 
-function askConsent(root: HTMLElement, el: HTMLElement): void {
+/** Asks about the TikZ in `el`; `takeFocus` is off when only relabelling. */
+function askConsent(root: HTMLElement, el: HTMLElement, takeFocus = true): void {
   // An answer already given settles a question that arrives after it, and a
   // late question never replaces a drawing.
   if (el.dataset.state !== 'pending') return;
@@ -166,7 +167,7 @@ function askConsent(root: HTMLElement, el: HTMLElement): void {
   el.dataset.state = 'consent';
   el.replaceChildren(box);
   // Only one box can hold the focus; a later one does not take it.
-  if (!root.querySelector('.diagram-consent :focus')) no.focus({ preventScroll: true });
+  if (takeFocus && !root.querySelector('.diagram-consent :focus')) no.focus({ preventScroll: true });
 }
 
 // Frontend diagrams.
@@ -280,10 +281,11 @@ export function relabelDiagrams(root: HTMLElement): void {
     } else if (state === 'skipped') {
       showSkipped(el);
     } else if (state === 'consent') {
-      const focused = el.contains(document.activeElement);
+      // The answer that had the focus keeps it; nothing else takes it.
+      const focused = [...el.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement);
       el.dataset.state = 'pending';
-      askConsent(root, el);
-      if (focused) el.querySelector<HTMLElement>('.diagram-no')?.focus({ preventScroll: true });
+      askConsent(root, el, false);
+      if (focused >= 0) el.querySelectorAll('button')[focused]?.focus({ preventScroll: true });
     }
   }
 }

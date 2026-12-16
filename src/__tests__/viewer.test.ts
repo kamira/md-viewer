@@ -1057,6 +1057,15 @@ describe('menu bar', () => {
     expect(shell.toast.textContent).toContain('已從最近的檔案移除');
   });
 
+  it('a recent file still opens when its check cannot be answered', async () => {
+    replies.check_recent = () => {
+      throw { code: 'settingsNotSaved', detail: 'locked' };
+    };
+    choose('檔案', '開啟最近的檔案', 'D:\\d\\recent.md');
+    await settle();
+    expect(last(opens).path).toBe('D:\\d\\recent.md');
+  });
+
   it('clears the recent files', async () => {
     choose('檔案', '開啟最近的檔案', '清除清單');
     await settle();
@@ -1094,6 +1103,25 @@ describe('menu bar', () => {
     choose('檔案', '關閉分頁');
     expect(tabNames()).toEqual([]);
     choose('檔案', '結束');
+    expect(exited).toBe(true);
+  });
+
+  it('print, export and close tab look disabled while printing', async () => {
+    await show(A);
+    viewer.setPrinting(true);
+    menuTitle('檔案').click();
+    for (const label of ['列印…', '匯出 PDF…', '關閉分頁']) {
+      expect(menuItem(label).getAttribute('aria-disabled'), label).toBe('true');
+    }
+    viewer.setPrinting(false);
+  });
+
+  it('exit waits until printing or exporting ends', async () => {
+    await show(A);
+    viewer.setPrinting(true);
+    choose('檔案', '結束');
+    expect(exited).toBe(false);
+    viewer.setPrinting(false);
     expect(exited).toBe(true);
   });
 

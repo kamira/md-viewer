@@ -143,6 +143,35 @@ describe('keyboard', () => {
     expect(document.activeElement).toBe(outside);
   });
 
+  it('Alt then a window switch or a click does not focus the menu on a later Alt release', () => {
+    key('Alt', { altKey: true });
+    window.dispatchEvent(new Event('blur'));
+    keyup('Alt');
+    expect(document.activeElement).toBe(outside);
+    key('Alt', { altKey: true });
+    outside.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    keyup('Alt');
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it('a shortcut of the window closes the open menu and is left to the window', () => {
+    for (const [k, init] of [
+      ['o', { ctrlKey: true }],
+      ['w', { ctrlKey: true }],
+      ['ArrowLeft', { altKey: true }],
+      ['ArrowRight', { altKey: true }],
+    ] as const) {
+      key('f', { altKey: true });
+      expect(openMenus()).toHaveLength(1);
+      expect(key(k, init).defaultPrevented, k).toBe(false);
+      expect(openMenus(), k).toHaveLength(0);
+    }
+    // The modifier itself is not a shortcut yet.
+    key('f', { altKey: true });
+    key('Control', { ctrlKey: true });
+    expect(openMenus()).toHaveLength(1);
+  });
+
   it('Alt+arrow does not focus the menu', () => {
     key('Alt', { altKey: true });
     key('ArrowLeft', { altKey: true });

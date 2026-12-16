@@ -298,14 +298,23 @@ impl AppState {
         Ok(Some(path.to_string_lossy().into_owned()))
     }
 
-    /// Whether the recent file `path` still exists; a missing one leaves the
-    /// list.
-    pub fn check_recent(&self, path: &str) -> Result<bool, AppError> {
-        let mut exists = true;
-        self.settings
-            .modify(|s| exists = settings::check_recent(s, path))
-            .map_err(AppError::settings_not_saved)?;
-        Ok(exists)
+    /// Whether `path`, one of the recent files, still exists; a missing one
+    /// leaves the list. A path not in the list is never looked at.
+    pub fn check_recent(&self, path: &str) -> bool {
+        if !self.settings.read().recent_files.iter().any(|p| p == path) {
+            return false;
+        }
+        if Path::new(path).is_file() {
+            return true;
+        }
+        // Like `open_document`, a list that cannot be saved stops nothing.
+        if let Err(e) = self
+            .settings
+            .modify(|s| s.recent_files.retain(|p| p != path))
+        {
+            eprintln!("cannot save the recent files: {e}");
+        }
+        false
     }
 
     pub fn clear_recent(&self) -> Result<(), AppError> {
@@ -610,7 +619,7 @@ pub fn update_ui_settings(
 
 /// Whether a recent file still exists; one that does not leaves the list.
 #[tauri::command]
-pub fn check_recent(state: State<'_, AppState>, path: String) -> Result<bool, AppError> {
+pub fn check_recent(state: State<'_, AppState>, path: String) -> bool {
     state.check_recent(&path)
 }
 
@@ -821,6 +830,7 @@ fn link_target(from: &str, href: &str) -> LinkTarget {
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, channel};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -1267,6 +1277,72 @@ mod tests {
         kept.lock().unwrap().recent_files = vec!["a.md".into(), "b.md".into()];
         state.clear_recent().unwrap();
         assert!(kept.lock().unwrap().recent_files.is_empty());
+    }
+
+    /// A store whose list is `recent` and whose every save fails; it counts
+    /// the saves tried.
+    fn locked_store(recent: Vec<String>) -> (SettingsStore, Arc<AtomicUsize>) {
+        let saves = Arc::new(AtomicUsize::new(0));
+        let tried = saves.clone();
+        let store = SettingsStore::new(
+            move || Settings {
+                recent_files: recent.clone(),
+                ..Settings::default()
+            },
+            move |_| {
+                tried.fetch_add(1, Ordering::SeqCst);
+                Err(io::Error::other("locked"))
+            },
+        );
+        (store, saves)
+    }
+
+    #[test]
+    fn an_existing_recent_file_is_answered_without_saving() {
+        let dir = tempdir().unwrap();
+        let here = dir.path().join("here.md");
+        fs::write(&here, "# here").unwrap();
+        let here = here.to_string_lossy().into_owned();
+        let (store, saves) = locked_store(vec![here.clone()]);
+        let state = AppState::new(store);
+        assert!(state.check_recent(&here));
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_missing_recent_file_is_reported_even_when_the_save_fails() {
+        let dir = tempdir().unwrap();
+        let gone = dir.path().join("gone.md").to_string_lossy().into_owned();
+        let (store, saves) = locked_store(vec![gone.clone()]);
+        let state = AppState::new(store);
+        assert!(!state.check_recent(&gone));
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_missing_recent_file_leaves_the_list() {
+        let dir = tempdir().unwrap();
+        let here = dir.path().join("here.md");
+        fs::write(&here, "# here").unwrap();
+        let here = here.to_string_lossy().into_owned();
+        let gone = dir.path().join("gone.md").to_string_lossy().into_owned();
+        let (store, kept) = memory_store();
+        let state = AppState::new(store);
+        kept.lock().unwrap().recent_files = vec![gone.clone(), here.clone()];
+        assert!(state.check_recent(&here));
+        assert!(!state.check_recent(&gone));
+        assert_eq!(kept.lock().unwrap().recent_files, [here]);
+    }
+
+    #[test]
+    fn only_paths_in_the_recent_list_are_checked() {
+        let dir = tempdir().unwrap();
+        let other = dir.path().join("other.md");
+        fs::write(&other, "# other").unwrap();
+        let (store, saves) = locked_store(vec![]);
+        let state = AppState::new(store);
+        assert!(!state.check_recent(&other.to_string_lossy()));
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
     }
 
     struct Exported {

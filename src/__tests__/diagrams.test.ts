@@ -246,6 +246,25 @@ describe('language', () => {
     relabelDiagrams(root);
     expect(tikz.textContent).toContain('已略過 TikZ 圖');
   });
+
+  it('a relabelled TikZ question leaves the focus where it was', () => {
+    const root = page('<button class="elsewhere">x</button>', box('tikz', 'c', 'dg-0'));
+    applyBackendResult(root, 1, ready('dg-0', { type: 'consentRequired' }));
+    const elsewhere = root.querySelector<HTMLElement>('.elsewhere')!;
+    elsewhere.focus();
+    setLanguage('en');
+    relabelDiagrams(root);
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it('a relabelled TikZ question keeps the focus on the answer that had it', () => {
+    const root = page(box('tikz', 'c', 'dg-0'));
+    applyBackendResult(root, 1, ready('dg-0', { type: 'consentRequired' }));
+    root.querySelector<HTMLElement>('.diagram-always')!.focus();
+    setLanguage('en');
+    relabelDiagrams(root);
+    expect(document.activeElement?.textContent).toBe('Always allow for this document');
+  });
 });
 
 describe('results that arrive early', () => {

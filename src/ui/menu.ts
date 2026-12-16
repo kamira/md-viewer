@@ -58,10 +58,14 @@ export class MenuBar {
     document.addEventListener(
       'pointerdown',
       (event) => {
+        // Alt then a click was not Alt alone.
+        this.altAlone = false;
         if (this.openIndex >= 0 && !this.root.contains(event.target as Node)) this.close(false);
       },
       true,
     );
+    // Alt+Tab: the Alt released later is not Alt alone either.
+    window.addEventListener('blur', () => (this.altAlone = false));
   }
 
   /** Builds the titles again, as for another language. */
@@ -132,17 +136,25 @@ export class MenuBar {
     this.altAlone = false;
     if (event.altKey && !event.ctrlKey && !event.metaKey) {
       const index = this.specs.findIndex((spec) => spec.key.toLowerCase() === event.key.toLowerCase());
-      if (index < 0) return false;
+      if (index < 0) return this.leaveToWindow(event);
       event.preventDefault();
       if (!this.active) this.returnFocus = document.activeElement;
       this.open(index, true);
       return true;
     }
-    if (!this.active || event.altKey || event.ctrlKey || event.metaKey) return false;
+    if (event.altKey || event.ctrlKey || event.metaKey) return this.leaveToWindow(event);
+    if (!this.active) return false;
     const handled = this.levels.length ? this.keyInMenu(event.key) : this.keyOnTitle(event.key);
     if (handled) event.preventDefault();
     // Inside the menu bar no other shortcut applies.
     return true;
+  }
+
+  /** A shortcut of the window: an open menu closes first, and the window acts on it. */
+  private leaveToWindow(event: KeyboardEvent): false {
+    const modifierOnly = ['Control', 'Shift', 'Meta', 'Alt'].includes(event.key);
+    if (this.openIndex >= 0 && !modifierOnly) this.close(this.active);
+    return false;
   }
 
   /** Closes every menu; with `refocus`, gives the focus back to where it was (or the title, with `toTitle` false). */

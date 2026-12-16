@@ -97,6 +97,8 @@ export class Viewer {
   private held: [path: string, fragment: string | undefined][] = [];
   /** A later launch left files while printing; the backend keeps them until then. */
   private requestHeld = false;
+  /** 結束 was chosen while printing: the window closes once the PDF is written. */
+  private exitHeld = false;
   /**
    * The backend has forgotten the tabs of an earlier page in this window.
    * A file dropped or sent before then waits, or the reset would wipe its tab.
@@ -437,7 +439,8 @@ export class Viewer {
       this.recent.length
         ? this.recent.map((path) => ({ kind: 'action', label: path, run: () => void this.openRecent(path) }))
         : [action('menuNoRecent', () => {}, { disabled: true })];
-    const noDocument = () => !this.current?.doc;
+    // While printing, none of these would act.
+    const noDocument = () => this.printing || !this.current?.doc;
     return [
       {
         label: t('menuFile'),
@@ -461,9 +464,9 @@ export class Viewer {
             shortcut: 'Ctrl+Shift+E',
             disabled: noDocument(),
           }),
-          action('menuCloseTab', () => this.close(), { shortcut: 'Ctrl+W', disabled: !this.current }),
+          action('menuCloseTab', () => this.close(), { shortcut: 'Ctrl+W', disabled: this.printing || !this.current }),
           separator,
-          action('menuExit', () => this.host.exit()),
+          action('menuExit', () => this.exit()),
         ],
       },
       {
@@ -527,11 +530,11 @@ export class Viewer {
 
   /** Opens a recent file, unless it is gone: then it leaves the list, and says so. */
   async openRecent(path: string): Promise<void> {
-    let exists: boolean;
+    let exists = true;
     try {
       exists = await this.host.invoke<boolean>('check_recent', { path });
-    } catch (error) {
-      return this.toast(errorText(error));
+    } catch {
+      // Opening says for itself what is wrong with the file.
     }
     if (exists) return this.open(path);
     this.recent = this.recent.filter((p) => p !== path);
@@ -556,7 +559,14 @@ export class Viewer {
    */
   setPrinting(on: boolean): void {
     this.changeTheme(() => (this.printing = on));
-    if (!on) void this.release();
+    if (on) return;
+    if (this.exitHeld) return this.host.exit();
+    void this.release();
+  }
+
+  private exit(): void {
+    if (this.printing) this.exitHeld = true;
+    else this.host.exit();
   }
 
   /** Only the tab on screen is drawn again now; the others when they are shown. */

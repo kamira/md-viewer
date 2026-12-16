@@ -341,7 +341,9 @@ const ERROR_IDS: Record<string, MessageId> = {
 export function errorText(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'code' in error) {
     const { code, detail, ...params } = error as { code: unknown; detail?: unknown } & Record<string, string>;
-    const id = typeof code === 'string' ? ERROR_IDS[code] : undefined;
+    // Only the table's own codes: `toString` is not one.
+    const known = typeof code === 'string' && Object.prototype.hasOwnProperty.call(ERROR_IDS, code);
+    const id = known ? ERROR_IDS[code as string] : undefined;
     return withDetail(id ? t(id, params) : t('errUnknown'), detail);
   }
   if (error instanceof Error) return error.message;

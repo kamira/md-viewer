@@ -80,6 +80,8 @@ describe('errors', () => {
     expect(errorText('plain')).toBe('plain');
     expect(errorText(new Error('boom'))).toBe('boom');
     expect(errorText({ code: 'whatever' })).toBe('發生錯誤');
+    // Names every object has are not codes.
+    for (const code of ['toString', 'constructor', '__proto__']) expect(errorText({ code }), code).toBe('發生錯誤');
     expect(errorText({ code: 'whatever', detail: 'x' })).toBe('發生錯誤：x');
   });
 
