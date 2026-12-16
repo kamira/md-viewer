@@ -997,7 +997,7 @@ const menuTitle = (label: string) =>
   [...shell.menuBar.querySelectorAll<HTMLElement>('.menu-title')].find((el) => el.textContent!.startsWith(label))!;
 const menuItem = (label: string) =>
   [...shell.menuBar.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
-    (el) => el.querySelector('.menu-label')?.textContent === label,
+    (el) => (el.getAttribute('aria-label') ?? el.querySelector('.menu-label')?.textContent) === label,
   )!;
 const hover = (el: HTMLElement) => el.dispatchEvent(new MouseEvent('mouseenter'));
 /** Clicks through the menu: a title, then items, opening submenus by hovering. */
@@ -1027,6 +1027,16 @@ describe('menu bar', () => {
     await settle();
     expect(called('check_recent')).toEqual([{ path: 'D:\\d\\recent.md' }]);
     expect(last(opens).path).toBe('D:\\d\\recent.md');
+  });
+
+  it('shows a recent file by its name, then its folder, with the whole path as its name and tooltip', async () => {
+    menuTitle('檔案').click();
+    await settle();
+    hover(menuItem('開啟最近的檔案'));
+    const item = menuItem('D:\\d\\recent.md');
+    expect(item.querySelector('.menu-label')!.textContent).toBe('recent.md');
+    expect(item.querySelector('.menu-detail')!.textContent).toBe('D:\\d');
+    expect(item.title).toBe('D:\\d\\recent.md');
   });
 
   it('reads the recent files when the menu opens', async () => {
