@@ -11,7 +11,7 @@ use quick_xml::{Reader, Writer, XmlVersion, escape::partial_escape};
 
 /// Cleans `html`, dropping every `mdimg` URL in it.
 pub fn sanitize_html(html: &str) -> String {
-    static CLEANER: LazyLock<Builder<'static>> = LazyLock::new(|| cleaner(String::new()));
+    static CLEANER: LazyLock<Builder<'static>> = LazyLock::new(|| cleaner(String::new(), |_| None));
     drop_other_inputs(&CLEANER.clean(html).to_string())
 }
 
@@ -19,7 +19,19 @@ pub fn sanitize_html(html: &str) -> String {
 /// render gave this document's images. Any other, written by the document
 /// itself, would name another tab's images.
 pub fn sanitize_html_keeping(html: &str, own: &str) -> String {
-    drop_other_inputs(&cleaner(own.to_string()).clean(html).to_string())
+    sanitize_html_resolving(html, own, |_| None)
+}
+
+/// As [`sanitize_html_keeping`], and gives each `<img src>` that is not an
+/// `mdimg` URL to `resolve`: the URL it returns, which should start with `own`,
+/// takes that source's place. A document's own raw HTML images are found so,
+/// by the same parse that sanitizes them.
+pub fn sanitize_html_resolving(
+    html: &str,
+    own: &str,
+    resolve: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> String {
+    drop_other_inputs(&cleaner(own.to_string(), resolve).clean(html).to_string())
 }
 
 /// Whether `value`, once the webview resolves it against the page, is an image
@@ -68,7 +80,10 @@ fn tag_len(tag: &str) -> usize {
     tag.len()
 }
 
-fn cleaner(own: String) -> Builder<'static> {
+fn cleaner(
+    own: String,
+    resolve: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> Builder<'static> {
     let mut builder = Builder::default();
     builder
         .add_tags(["details", "summary", "input", "section", "sup", "sub"])
@@ -82,6 +97,13 @@ fn cleaner(own: String) -> Builder<'static> {
         .url_relative(UrlRelative::PassThrough)
         .link_rel(None)
         .attribute_filter(move |element, attribute, value| {
+            if element == "img"
+                && attribute == "src"
+                && !is_mdimg(value)
+                && let Some(resolved) = resolve(value)
+            {
+                return Some(resolved.into());
+            }
             let url = matches!(attribute, "href" | "src" | "cite");
             let allowed = !url
                 || (data_url_is_allowed(element, attribute, value)
