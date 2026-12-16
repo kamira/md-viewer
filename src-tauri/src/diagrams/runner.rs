@@ -18,13 +18,17 @@ const PIPE_GRACE: Duration = Duration::from_millis(500);
 
 pub struct ToolOutput {
     pub stdout: Vec<u8>,
+    /// Empty if the tool said nothing there.
     pub stderr: String,
     pub success: bool,
+    /// The exit code; none if a signal ended the tool.
+    pub code: Option<i32>,
 }
 
 /// Runs the tool in a scratch directory of its own.
 ///
-/// A tool that exits with a non-zero code is `Failed` with its stderr, so
+/// A tool that exits with a non-zero code fails with its stderr, or its exit
+/// code if stderr is empty ([`DiagramError::tool_failed`]), so
 /// `success` is true in every `Ok`. Writing more than 32 MiB is `Failed` too.
 pub fn run_tool(
     cmd: Command,
@@ -34,9 +38,7 @@ pub fn run_tool(
     let dir = tempfile::TempDir::new().map_err(failed)?;
     let output = run_tool_in(cmd, dir.path(), stdin, timeout)?;
     if !output.success {
-        return Err(DiagramError::Failed {
-            message: output.stderr,
-        });
+        return Err(DiagramError::tool_failed(output.stderr, output.code));
     }
     Ok(output)
 }
@@ -73,9 +75,7 @@ pub fn run_tool_in(
     let stdout = drain(child.stdout.take(), MAX_STDOUT_BYTES);
     // No character takes more than four bytes.
     let stderr = drain(child.stderr.take(), 4 * MAX_STDERR_CHARS);
-    let too_large = DiagramError::Failed {
-        message: "輸出過大".into(),
-    };
+    let too_large = DiagramError::TooLarge;
 
     let status = loop {
         if stdout.overflowed() {
@@ -100,25 +100,22 @@ pub fn run_tool_in(
     if stdout.overflowed() {
         return Err(too_large);
     }
-    let mut stderr: String = String::from_utf8_lossy(&stderr.take())
+    let stderr: String = String::from_utf8_lossy(&stderr.take())
         .chars()
         .take(MAX_STDERR_CHARS)
         .collect();
 
-    if !status.success() && stderr.trim().is_empty() {
-        // No code means a signal ended the tool.
-        stderr = format!("工具結束碼 {}", status.code().unwrap_or(-1));
-    }
     Ok(ToolOutput {
         stdout: stdout.take(),
         stderr,
         success: status.success(),
+        code: status.code(),
     })
 }
 
 fn failed(error: io::Error) -> DiagramError {
     DiagramError::Failed {
-        message: error.to_string(),
+        detail: error.to_string(),
     }
 }
 
@@ -411,24 +408,24 @@ mod tests {
 
     #[test]
     fn run_tool_reports_nonzero_exit() {
-        assert!(matches!(failure("exit 3"), DiagramError::Failed { .. }));
+        assert!(matches!(failure("exit 3"), DiagramError::ExitCode { .. }));
     }
 
     #[test]
     fn run_tool_failure_message_is_stderr() {
-        let DiagramError::Failed { message } = failure("echo boom>&2 & exit 1") else {
+        let DiagramError::Failed { detail } = failure("echo boom>&2 & exit 1") else {
             panic!("not Failed");
         };
-        assert_eq!(message.trim(), "boom");
+        assert_eq!(detail.trim(), "boom");
     }
 
     #[test]
     fn run_tool_keeps_at_most_2000_stderr_characters() {
         let line = "(for /L %i in (1,1,300) do @echo 0123456789>&2) & exit 1";
-        let DiagramError::Failed { message } = failure(line) else {
+        let DiagramError::Failed { detail } = failure(line) else {
             panic!("not Failed");
         };
-        assert_eq!(message.chars().count(), 2000);
+        assert_eq!(detail.chars().count(), 2000);
     }
 
     #[test]
@@ -501,19 +498,12 @@ mod tests {
     fn run_tool_rejects_more_than_32_mib_of_output() {
         assert_eq!(
             type_file_of(32 * 1024 * 1024 + 1).err(),
-            Some(DiagramError::Failed {
-                message: "輸出過大".into()
-            })
+            Some(DiagramError::TooLarge)
         );
     }
 
     #[test]
     fn run_tool_reports_the_exit_code_when_stderr_is_empty() {
-        assert_eq!(
-            failure("exit 3"),
-            DiagramError::Failed {
-                message: "工具結束碼 3".into()
-            }
-        );
+        assert_eq!(failure("exit 3"), DiagramError::ExitCode { code: 3 });
     }
 }

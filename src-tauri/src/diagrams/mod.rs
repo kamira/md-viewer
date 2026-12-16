@@ -20,12 +20,32 @@ use cache::Cache;
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum DiagramError {
+    /// `tool` is one of `Java`, `plantuml.jar`, `d2`, `TeX`; the page knows
+    /// how to install each.
     MissingTool {
         tool: String,
-        hint: String,
     },
+    /// What the tool or the system said, as it said it.
     Failed {
-        message: String,
+        detail: String,
+    },
+    /// The tool failed and said nothing.
+    ExitCode {
+        code: i32,
+    },
+    /// The tool wrote more than is kept.
+    TooLarge,
+    /// The drawing is not SVG, or nothing of it survived sanitizing.
+    InvalidSvg,
+    /// The drawing code panicked.
+    Crashed,
+    /// A PlantUML or D2 reference that may not be followed.
+    RefRefused {
+        path: String,
+    },
+    /// A TeX command that may not run.
+    TikzRefused {
+        token: String,
     },
     Timeout {
         secs: u64,
@@ -37,27 +57,24 @@ pub enum DiagramError {
 impl DiagramError {
     /// The error for a tool that [`crate::settings::locate`] did not find.
     pub fn missing_tool(tool: Tool) -> Self {
-        let (tool, hint) = match tool {
-            Tool::Java => (
-                "Java",
-                "請安裝 Java 並下載 plantuml.jar，再到「設定」指定路徑。",
-            ),
-            Tool::PlantUmlJar => (
-                "plantuml.jar",
-                "請下載 plantuml.jar，並在設定檔的 tools.plantuml_jar 指定路徑，或設定環境變數 PLANTUML_JAR。",
-            ),
-            Tool::D2 => (
-                "d2",
-                "請從 d2lang.com 安裝 d2，或在設定檔的 tools.d2 指定路徑。",
-            ),
-            Tool::Xelatex | Tool::Latex | Tool::Dvisvgm => (
-                "TeX",
-                "請安裝 TeX Live 或 MiKTeX（需含 xelatex 與 dvisvgm）。",
-            ),
+        let tool = match tool {
+            Tool::Java => "Java",
+            Tool::PlantUmlJar => "plantuml.jar",
+            Tool::D2 => "d2",
+            Tool::Xelatex | Tool::Latex | Tool::Dvisvgm => "TeX",
         };
-        DiagramError::MissingTool {
-            tool: tool.into(),
-            hint: hint.into(),
+        DiagramError::MissingTool { tool: tool.into() }
+    }
+
+    /// A tool that failed: what it said, or its exit code if it said nothing.
+    pub fn tool_failed(detail: String, code: Option<i32>) -> Self {
+        if detail.trim().is_empty() {
+            // No code means a signal ended the tool.
+            DiagramError::ExitCode {
+                code: code.unwrap_or(-1),
+            }
+        } else {
+            DiagramError::Failed { detail }
         }
     }
 }
@@ -113,9 +130,7 @@ pub fn render_job(job: &DiagramJob, env: &DiagramEnv) -> Result<String, DiagramE
     };
     let svg = sanitize_svg(&drawn);
     if svg.is_empty() {
-        return Err(DiagramError::Failed {
-            message: "繪圖結果不是有效的 SVG".into(),
-        });
+        return Err(DiagramError::InvalidSvg);
     }
     if let Some(key) = key {
         env.cache.put(&key, &svg);
@@ -182,7 +197,10 @@ mod tests {
         for source in ["box box box (((", "", "# only a comment"] {
             let result = render_job(&job(DiagramKind::Pikchr, source), &env);
             assert!(
-                matches!(result, Err(DiagramError::Failed { .. })),
+                matches!(
+                    result,
+                    Err(DiagramError::Failed { .. } | DiagramError::InvalidSvg)
+                ),
                 "{source:?}: {result:?}"
             );
             assert_eq!(env.cache.get(&Cache::key("pikchr", "", source)), None);
@@ -190,36 +208,43 @@ mod tests {
     }
 
     #[test]
-    fn missing_tool_carries_the_fixed_hints() {
-        let tex = "請安裝 TeX Live 或 MiKTeX（需含 xelatex 與 dvisvgm）。";
-        for (tool, name, hint) in [
-            (
-                Tool::Java,
-                "Java",
-                "請安裝 Java 並下載 plantuml.jar，再到「設定」指定路徑。",
-            ),
-            (
-                Tool::PlantUmlJar,
-                "plantuml.jar",
-                "請下載 plantuml.jar，並在設定檔的 tools.plantuml_jar 指定路徑，或設定環境變數 PLANTUML_JAR。",
-            ),
-            (
-                Tool::D2,
-                "d2",
-                "請從 d2lang.com 安裝 d2，或在設定檔的 tools.d2 指定路徑。",
-            ),
-            (Tool::Xelatex, "TeX", tex),
-            (Tool::Latex, "TeX", tex),
-            (Tool::Dvisvgm, "TeX", tex),
+    fn missing_tool_names_the_tool_and_carries_no_sentence() {
+        for (tool, name) in [
+            (Tool::Java, "Java"),
+            (Tool::PlantUmlJar, "plantuml.jar"),
+            (Tool::D2, "d2"),
+            (Tool::Xelatex, "TeX"),
+            (Tool::Latex, "TeX"),
+            (Tool::Dvisvgm, "TeX"),
         ] {
             assert_eq!(
-                DiagramError::missing_tool(tool),
-                DiagramError::MissingTool {
-                    tool: name.into(),
-                    hint: hint.into()
-                }
+                serde_json::to_value(DiagramError::missing_tool(tool)).unwrap(),
+                serde_json::json!({ "type": "missingTool", "tool": name })
             );
         }
+    }
+
+    #[test]
+    fn a_silent_failing_tool_reports_its_exit_code() {
+        assert_eq!(
+            DiagramError::tool_failed(
+                " 
+"
+                .into(),
+                Some(3)
+            ),
+            DiagramError::ExitCode { code: 3 }
+        );
+        assert_eq!(
+            DiagramError::tool_failed(String::new(), None),
+            DiagramError::ExitCode { code: -1 }
+        );
+        assert_eq!(
+            DiagramError::tool_failed("boom".into(), Some(1)),
+            DiagramError::Failed {
+                detail: "boom".into()
+            }
+        );
     }
 
     #[test]
@@ -248,8 +273,8 @@ mod tests {
         ] {
             let result = render_job(&job(kind, source), &env);
             assert!(
-                matches!(&result, Err(DiagramError::Failed { message })
-                    if message.starts_with("不允許的引用路徑：//server/a")),
+                matches!(&result, Err(DiagramError::RefRefused { path })
+                    if path.starts_with("//server/a")),
                 "{result:?}"
             );
         }
@@ -263,14 +288,16 @@ mod tests {
             Some(r#"{"type":"missingTool""#)
         );
         assert_eq!(
+            json(DiagramError::RefRefused { path: "//a".into() }),
+            r#"{"type":"refRefused","path":"//a"}"#
+        );
+        assert_eq!(
             json(DiagramError::Timeout { secs: 15 }),
             r#"{"type":"timeout","secs":15}"#
         );
         assert_eq!(
-            json(DiagramError::Failed {
-                message: "m".into()
-            }),
-            r#"{"type":"failed","message":"m"}"#
+            json(DiagramError::Failed { detail: "m".into() }),
+            r#"{"type":"failed","detail":"m"}"#
         );
     }
 

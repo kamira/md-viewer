@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLanguage } from '../i18n';
 import { createShell, type Shell } from '../ui/shell';
 import { Viewer, type DocumentPayload, type Settings } from '../viewer';
 
@@ -50,6 +51,8 @@ let replies: Record<string, (args: any) => unknown>;
 let urls: string[];
 let titles: string[];
 let settings: Settings;
+let system: string;
+let exited: boolean;
 
 beforeEach(async () => {
   mermaid.themes.length = 0;
@@ -57,6 +60,8 @@ beforeEach(async () => {
   calls = [];
   urls = [];
   titles = [];
+  system = 'zh-TW';
+  exited = false;
   settings = { theme: 'system', toc_width: 260, toc_visible: true, recent_files: ['D:\\d\\recent.md'] };
   replies = { get_settings: () => settings, take_open_paths: () => [] };
   const root = document.createElement('div');
@@ -89,6 +94,9 @@ beforeEach(async () => {
     setTitle: (title) => titles.push(title),
     prefersDark: () => false,
     now: () => new Date(2026, 11, 14, 14, 32),
+    systemLanguage: () => system,
+    exit: () => void (exited = true),
+    appVersion: async () => '0.2.0',
   });
   await viewer.start();
 });
@@ -128,7 +136,9 @@ describe('start', () => {
     expect(shell.empty.textContent).toContain('拖放 .md 檔到這裡，或按 Ctrl+O 開啟');
     expect(shell.root.style.getPropertyValue('--toc-width')).toBe('260px');
     expect(document.documentElement.dataset.theme).toBe('light');
+    replies.check_recent = () => true;
     shell.empty.querySelector<HTMLElement>('button')!.click();
+    await settle();
     expect(opens[0].path).toBe('D:\\d\\recent.md');
     await opens[0].done();
     expect(shell.empty.hidden).toBe(true);
@@ -146,6 +156,9 @@ describe('start', () => {
       setTitle: () => {},
       prefersDark: () => false,
       now: () => new Date(),
+      systemLanguage: () => 'zh-TW',
+      exit: () => {},
+      appVersion: async () => '0.2.0',
     });
     void started.start();
     await settle();
@@ -172,6 +185,9 @@ describe('start', () => {
       setTitle: () => {},
       prefersDark: () => false,
       now: () => new Date(),
+      systemLanguage: () => 'zh-TW',
+      exit: () => {},
+      appVersion: async () => '0.2.0',
     });
     early.openDropped([A]);
     void early.openRequested();
@@ -973,5 +989,291 @@ describe('contents and section history', () => {
     shell.forward.click();
     shell.forward.click();
     expect(top()).toBe(800);
+  });
+});
+
+// The menu bar, as the user reaches it: titles, items by their label.
+const menuTitle = (label: string) =>
+  [...shell.menuBar.querySelectorAll<HTMLElement>('.menu-title')].find((el) => el.textContent!.startsWith(label))!;
+const menuItem = (label: string) =>
+  [...shell.menuBar.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
+    (el) => el.querySelector('.menu-label')?.textContent === label,
+  )!;
+const hover = (el: HTMLElement) => el.dispatchEvent(new MouseEvent('mouseenter'));
+/** Clicks through the menu: a title, then items, opening submenus by hovering. */
+function choose(...path: string[]) {
+  menuTitle(path[0]).click();
+  for (const label of path.slice(1, -1)) hover(menuItem(label));
+  menuItem(path[path.length - 1]).click();
+}
+
+describe('menu bar', () => {
+  it('sits above the toolbar, which has no open button any more', () => {
+    expect(shell.menuBar.nextElementSibling).toBe(shell.root.querySelector('.toolbar'));
+    expect(shell.root.querySelector('.toolbar')!.textContent).not.toContain('開啟');
+    expect([...shell.menuBar.querySelectorAll('.menu-title')].map((el) => el.textContent)).toEqual([
+      '檔案(F)',
+      '檢視(V)',
+      '說明(H)',
+    ]);
+  });
+
+  it('opens a file and a recent file through the same opening as everything else', async () => {
+    choose('檔案', '開啟…');
+    await settle();
+    expect(last(opens).path).toBe('D:\\d\\picked.md');
+    replies.check_recent = () => true;
+    choose('檔案', '開啟最近的檔案', 'D:\\d\\recent.md');
+    await settle();
+    expect(called('check_recent')).toEqual([{ path: 'D:\\d\\recent.md' }]);
+    expect(last(opens).path).toBe('D:\\d\\recent.md');
+  });
+
+  it('reads the recent files when the menu opens', async () => {
+    settings = { ...settings, recent_files: ['D:\\d\\new.md'] };
+    menuTitle('檔案').click();
+    await settle();
+    hover(menuItem('開啟最近的檔案'));
+    expect(menuItem('D:\\d\\new.md')).toBeDefined();
+    expect(menuItem('D:\\d\\recent.md')).toBeUndefined();
+  });
+
+  it('a missing recent file is removed with a notice, and no tab opens for it', async () => {
+    replies.check_recent = () => false;
+    choose('檔案', '開啟最近的檔案', 'D:\\d\\recent.md');
+    await settle();
+    expect(opens).toHaveLength(0);
+    expect(tabNames()).toEqual([]);
+    expect(shell.toast.textContent).toBe('找不到 D:\\d\\recent.md，已從最近的檔案移除');
+    // The empty screen's list loses it too.
+    expect(shell.empty.textContent).not.toContain('recent.md');
+  });
+
+  it('the empty screen opens recent files the same way', async () => {
+    replies.check_recent = () => false;
+    shell.empty.querySelector<HTMLElement>('li button')!.click();
+    await settle();
+    expect(opens).toHaveLength(0);
+    expect(shell.toast.textContent).toContain('已從最近的檔案移除');
+  });
+
+  it('clears the recent files', async () => {
+    choose('檔案', '開啟最近的檔案', '清除清單');
+    await settle();
+    expect(called('clear_recent')).toHaveLength(1);
+    expect(shell.empty.querySelector('li')).toBeNull();
+    menuTitle('檔案').click();
+    hover(menuItem('開啟最近的檔案'));
+    expect(menuItem('沒有最近的檔案').getAttribute('aria-disabled')).toBe('true');
+    expect(menuItem('清除清單').getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('print, export and close tab are disabled without a document', async () => {
+    menuTitle('檔案').click();
+    for (const label of ['列印…', '匯出 PDF…', '關閉分頁']) {
+      expect(menuItem(label).getAttribute('aria-disabled'), label).toBe('true');
+    }
+    menuTitle('檔案').click();
+    await show(A);
+    menuTitle('檔案').click();
+    for (const label of ['列印…', '匯出 PDF…', '關閉分頁']) {
+      expect(menuItem(label).hasAttribute('aria-disabled'), label).toBe(false);
+    }
+    expect(menuItem('列印…').querySelector('.menu-shortcut')!.textContent).toBe('Ctrl+P');
+  });
+
+  it('prints, exports and closes the tab on screen', async () => {
+    const printed = vi.fn();
+    const exported = vi.fn();
+    shell.printButton.addEventListener('click', printed);
+    shell.exportButton.addEventListener('click', exported);
+    await show(A);
+    choose('檔案', '列印…');
+    choose('檔案', '匯出 PDF…');
+    expect([printed.mock.calls.length, exported.mock.calls.length]).toEqual([1, 1]);
+    choose('檔案', '關閉分頁');
+    expect(tabNames()).toEqual([]);
+    choose('檔案', '結束');
+    expect(exited).toBe(true);
+  });
+
+  it('menu actions are held while printing', async () => {
+    replies.check_recent = () => true;
+    await show(A);
+    await show(B);
+    viewer.setPrinting(true);
+    choose('檔案', '開啟…');
+    choose('檔案', '開啟最近的檔案', 'D:\\d\\recent.md');
+    choose('檔案', '關閉分頁');
+    await settle();
+    expect(tabNames()).toEqual(['a.md', 'b.md']);
+    expect(selected()).toEqual(['b.md']);
+    expect(opens).toHaveLength(2);
+    viewer.setPrinting(false);
+    await settle();
+    expect(opens.map((o) => o.path)).toEqual([A, B, 'D:\\d\\picked.md', 'D:\\d\\recent.md']);
+  });
+
+  it('toggles the contents and checks it', () => {
+    menuTitle('檢視').click();
+    expect(menuItem('目錄').getAttribute('aria-checked')).toBe('true');
+    menuItem('目錄').click();
+    expect(shell.tocPane.hidden).toBe(true);
+    menuTitle('檢視').click();
+    expect(menuItem('目錄').getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('the theme menu checks the current theme and switches it', () => {
+    menuTitle('檢視').click();
+    hover(menuItem('主題'));
+    const checked = () =>
+      ['跟隨系統', '淺色', '深色'].filter((label) => menuItem(label).getAttribute('aria-checked') === 'true');
+    expect(checked()).toEqual(['跟隨系統']);
+    menuItem('深色').click();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(called('update_ui_settings')).toEqual([{ theme: 'dark' }]);
+    choose('檢視', '主題', '淺色');
+    menuTitle('檢視').click();
+    hover(menuItem('主題'));
+    expect(checked()).toEqual(['淺色']);
+  });
+
+  it('opens the project page and the dialogs of the help menu', async () => {
+    choose('說明', '專案網頁');
+    expect(urls).toEqual(['https://github.com/kamira/md-viewer']);
+    choose('說明', '關於 md-viewer');
+    await settle();
+    const about = shell.root.querySelector('dialog')!;
+    expect(about.textContent).toContain('版本 0.2.0');
+    expect(about.textContent).toContain('MIT');
+    expect(about.textContent).toContain('https://github.com/kamira/md-viewer');
+    about.querySelector<HTMLElement>('.dialog-close')!.click();
+    expect(shell.root.querySelector('dialog')).toBeNull();
+    choose('說明', '快捷鍵');
+    const shortcuts = shell.root.querySelector('dialog')!;
+    for (const keys of ['Ctrl+O', 'Ctrl+P', 'Ctrl+Shift+E', 'Ctrl+W', 'Ctrl+Tab', 'Alt+←', 'F5 / Ctrl+R', 'Alt+F / Alt+V / Alt+H']) {
+      expect(shortcuts.textContent).toContain(keys);
+    }
+  });
+
+  it('opens with Alt+F through the window keys, and leaves Alt+← to the history', async () => {
+    press({ key: 'f', altKey: true });
+    expect(menuTitle('檔案').getAttribute('aria-expanded')).toBe('true');
+    press({ key: 'Escape' });
+    press({ key: 'Escape' });
+    expect(menuTitle('檔案').getAttribute('aria-expanded')).toBe('false');
+    expect(press({ key: 'ArrowLeft', altKey: true })).toBe(true);
+    expect(shell.menuBar.contains(document.activeElement)).toBe(false);
+  });
+});
+
+describe('language', () => {
+  afterEach(() => setLanguage('zh-TW'));
+
+  it('follows the system language when the setting says so, or is unknown', async () => {
+    for (const [language, sys, word] of [
+      ['system', 'en-US', 'File'],
+      ['system', 'zh-HK', '檔案'],
+      ['fr', 'en-GB', 'File'],
+      ['en', 'zh-TW', 'File'],
+    ] as const) {
+      system = sys;
+      settings = { ...settings, language: language as never };
+      await viewer.start();
+      expect(menuTitle(word), `${language} ${sys}`).toBeDefined();
+    }
+    expect(document.documentElement.lang).toBe('en');
+  });
+
+  it('the language menu switches at once, saves it, and checks it', () => {
+    choose('檢視', '語言', 'English');
+    expect(called('update_ui_settings')).toEqual([{ language: 'en' }]);
+    expect(shell.tocButton.textContent).toBe('Contents');
+    expect(document.documentElement.lang).toBe('en');
+    menuTitle('View').click();
+    hover(menuItem('Language'));
+    expect(menuItem('English').getAttribute('aria-checked')).toBe('true');
+    menuItem('System').click();
+    expect(called('update_ui_settings')).toEqual([{ language: 'en' }, { language: 'system' }]);
+    expect(shell.tocButton.textContent).toBe('目錄');
+    expect(document.documentElement.lang).toBe('zh-Hant');
+  });
+
+  it('switching language relabels what is on screen', async () => {
+    const tikz = '<div class="diagram" data-lang="tikz" data-id="dg-0" data-state="pending"><pre class="diagram-src">x</pre></div>';
+    const d2 = '<div class="diagram" data-lang="d2" data-id="dg-1" data-state="pending"><pre class="diagram-src">y</pre></div>';
+    const html = `<h1 id="a">A</h1><h2 id="b">B</h2>${tikz}${d2}`;
+    const toc = [{ level: 1, text: 'A', id: 'a' }, { level: 2, text: 'B', id: 'b' }];
+    await show(A, { html, toc, backendDiagrams: 2 });
+    viewer.onDiagramReady({ tab: 1, version: 1, id: 'dg-0', error: { type: 'consentRequired' } });
+    viewer.onDiagramReady({ tab: 1, version: 1, id: 'dg-1', error: { type: 'missingTool', tool: 'd2' } });
+    viewer.onDocumentChanged(1, A);
+    await last(opens).done({ html, toc, backendDiagrams: 2 });
+    viewer.onDiagramReady({ tab: 1, version: 2, id: 'dg-0', error: { type: 'consentRequired' } });
+    viewer.onDiagramReady({ tab: 1, version: 2, id: 'dg-1', error: { type: 'missingTool', tool: 'd2' } });
+    await show(B);
+    handle(tabOf('a.md')).click();
+
+    choose('檢視', '語言', 'English');
+    const text = shell.root.textContent!;
+    expect(shell.statusRefresh.textContent).toBe('Refreshed automatically at 14:32');
+    expect(shell.statusWords.textContent).toBe('1,284 words');
+    expect(shell.statusDiagrams.textContent).toBe('Diagrams 1/2 done');
+    expect(tabOf('a.md').querySelector('.tab-close')!.getAttribute('aria-label')).toBe('Close a.md');
+    expect(shell.tabRow.getAttribute('aria-label')).toBe('Tabs');
+    expect(shell.back.getAttribute('aria-label')).toBe('Back');
+    expect(shell.themeButton.title).toBe('Theme: System');
+    expect(cur().toc.querySelector('.toc-toggle')!.getAttribute('aria-label')).toBe('Subheadings of “A”');
+    expect(page().textContent).toContain('d2 not found');
+    expect(page().textContent).toContain('Run once');
+    // The document's own text stays as it is.
+    expect(page().querySelector('h1')!.textContent).toBe('A');
+    expect(text.replace(/D:\\d\\[ab]\.md/g, '').match(/.{0,20}[\u4e00-\u9fff]+.{0,20}/g)).toBeNull();
+  });
+
+  it('the empty screen follows the language', () => {
+    choose('檢視', '語言', 'English');
+    expect(shell.empty.textContent).toContain('Drop a .md file here');
+  });
+});
+
+describe('tab row and assistive technology', () => {
+  it('links each tab to its page', async () => {
+    await show(A);
+    await show(B);
+    for (const tab of viewer.tabs) {
+      const h = handle(tab.button);
+      expect(tab.scroller.getAttribute('role')).toBe('tabpanel');
+      expect(h.getAttribute('aria-controls')).toBe(tab.scroller.id);
+      expect(tab.scroller.getAttribute('aria-labelledby')).toBe(h.id);
+      expect(document.getElementById(h.id)).toBe(h);
+    }
+    expect(new Set(viewer.tabs.map((t) => t.scroller.id)).size).toBe(2);
+  });
+
+  it('moves between tabs with ← and →, Home and End, when a tab has the focus', async () => {
+    await show(A);
+    await show(B);
+    await show(C);
+    const keyOn = (el: HTMLElement, key: string) => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      el.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    handle(tabOf('c.md')).focus();
+    expect(keyOn(handle(tabOf('c.md')), 'ArrowRight')).toBe(true);
+    expect(selected()).toEqual(['a.md']);
+    expect(document.activeElement).toBe(handle(tabOf('a.md')));
+    keyOn(handle(tabOf('a.md')), 'ArrowLeft');
+    expect(selected()).toEqual(['c.md']);
+    keyOn(handle(tabOf('c.md')), 'Home');
+    expect(selected()).toEqual(['a.md']);
+    keyOn(handle(tabOf('a.md')), 'End');
+    expect(selected()).toEqual(['c.md']);
+    // Not while printing: the tab on screen is what is printed.
+    viewer.setPrinting(true);
+    keyOn(handle(tabOf('c.md')), 'ArrowLeft');
+    expect(selected()).toEqual(['c.md']);
+    viewer.setPrinting(false);
   });
 });

@@ -1,6 +1,7 @@
 // Diagram placeholders: drawing the frontend ones, applying what the backend
 // sends for the others, and math. Every library is loaded on first use.
 
+import { diagramErrorText, errorText, t } from './i18n';
 import './styles/diagrams.css';
 
 export type Theme = 'light' | 'dark';
@@ -8,11 +9,20 @@ export type Theme = 'light' | 'dark';
 /** Draws `src` into `el`, which is in the page so that it can be measured. */
 export type Renderer = (src: string, el: HTMLElement, theme: Theme) => Promise<void>;
 
+/** As the backend sends it: a kind and its values, no sentences. */
 export type DiagramError =
-  | { type: 'missingTool'; tool: string; hint: string }
-  | { type: 'failed'; message: string }
+  | { type: 'missingTool'; tool: string }
+  | { type: 'failed'; detail: string }
+  | { type: 'exitCode'; code: number }
+  | { type: 'tooLarge' }
+  | { type: 'invalidSvg' }
+  | { type: 'crashed' }
+  | { type: 'refRefused'; path: string }
+  | { type: 'tikzRefused'; token: string }
   | { type: 'timeout'; secs: number }
   | { type: 'consentRequired' };
+
+type ShownError = Exclude<DiagramError, { type: 'consentRequired' }>;
 
 /** The payload of the `diagram-ready` event. */
 export interface BackendResult {
@@ -55,9 +65,10 @@ const NAMES: Record<string, string> = {
   pikchr: 'Pikchr',
 };
 
-const CONSENT_QUESTION = '這份文件含 TikZ。編譯時會執行 TeX，可能讀取檔案或網路路徑。要執行嗎？';
-
 const nameOf = (el: HTMLElement) => NAMES[el.dataset.lang ?? ''] ?? el.dataset.lang ?? '';
+
+/** The error each box shows, kept to show it again in another language. */
+const errors = new WeakMap<HTMLElement, ShownError>();
 
 /** The source blocks, kept while a box shows something else. */
 const sources = new WeakMap<HTMLElement, Element | null>();
@@ -83,14 +94,14 @@ function button(className: string, text: string, onClick: () => void): HTMLButto
 
 function sourceDetails(el: HTMLElement): HTMLElement {
   const details = node('details', 'diagram-source');
-  details.append(node('summary', '', '顯示原始碼'));
+  details.append(node('summary', '', t('showSource')));
   const source = sourceOf(el);
   if (source) details.append(source);
   return details;
 }
 
 function waitingLabel(el: HTMLElement): HTMLElement {
-  return node('div', 'diagram-pending', `${nameOf(el)} 圖繪製中…`);
+  return node('div', 'diagram-pending', t('diagramDrawing', { name: nameOf(el) }));
 }
 
 function setPending(el: HTMLElement): void {
@@ -99,20 +110,15 @@ function setPending(el: HTMLElement): void {
   el.replaceChildren(waitingLabel(el));
 }
 
-function showError(el: HTMLElement, error: Exclude<DiagramError, { type: 'consentRequired' }>): void {
-  const name = nameOf(el);
-  const [title, body] =
-    error.type === 'missingTool'
-      ? [`${name} 圖無法顯示：找不到 ${error.tool}`, error.hint]
-      : error.type === 'timeout'
-        ? [`${name} 圖繪製逾時（${error.secs} 秒）`, '']
-        : [`${name} 圖繪製失敗`, error.message];
+function showError(el: HTMLElement, error: ShownError): void {
+  errors.set(el, error);
+  const [title, body] = diagramErrorText(nameOf(el), error);
 
   const box = node('div', 'diagram-box diagram-problem');
   box.append(node('strong', 'diagram-title', title));
   if (body) box.append(node('p', 'diagram-message', body));
   if (error.type === 'missingTool') {
-    box.append(button('diagram-link', '開啟設定檔', () => hooks.onOpenSettings?.()));
+    box.append(button('diagram-link', t('openSettings'), () => hooks.onOpenSettings?.()));
   }
   box.append(sourceDetails(el));
   el.dataset.state = 'error';
@@ -124,7 +130,7 @@ function showError(el: HTMLElement, error: Exclude<DiagramError, { type: 'consen
 
 function showSkipped(el: HTMLElement): void {
   const box = node('div', 'diagram-skipped');
-  box.append(node('span', 'diagram-title', '已略過 TikZ 圖'), sourceDetails(el));
+  box.append(node('span', 'diagram-title', t('tikzSkipped')), sourceDetails(el));
   el.dataset.state = 'skipped';
   el.replaceChildren(box);
 }
@@ -148,11 +154,13 @@ function askConsent(root: HTMLElement, el: HTMLElement): void {
 
   sourceOf(el);
   const box = node('div', 'diagram-box diagram-consent');
-  const no = button('diagram-no', '不要', () => answerConsent(root, 'declined'));
+  // What paper says in its place.
+  box.dataset.printNote = t('tikzNotRun');
+  const no = button('diagram-no', t('tikzNo'), () => answerConsent(root, 'declined'));
   box.append(
-    node('p', 'diagram-message', CONSENT_QUESTION),
-    button('diagram-once', '執行一次', () => answerConsent(root, 'allowed', false)),
-    button('diagram-always', '這份文件一律允許', () => answerConsent(root, 'allowed', true)),
+    node('p', 'diagram-message', t('tikzQuestion')),
+    button('diagram-once', t('tikzOnce'), () => answerConsent(root, 'allowed', false)),
+    button('diagram-always', t('tikzAlways'), () => answerConsent(root, 'allowed', true)),
     no,
   );
   el.dataset.state = 'consent';
@@ -181,7 +189,7 @@ async function draw(el: HTMLElement, theme: Theme, load: () => Promise<Renderer>
     el.dataset.state = 'done';
   } catch (error) {
     if (drawn.get(el) !== turn) return;
-    showError(el, { type: 'failed', message: error instanceof Error ? error.message : String(error) });
+    showError(el, { type: 'failed', detail: errorText(error) });
   }
 }
 
@@ -254,6 +262,30 @@ export function flushBuffered(root: HTMLElement, currentVersion: number, buffer:
   const kept = buffer.filter((msg) => msg.version > currentVersion);
   buffer.splice(0, Infinity, ...kept);
   for (const msg of due) applyBackendResult(root, currentVersion, msg);
+}
+
+/**
+ * Puts the boxes under `root` into the interface language again: what they say
+ * while waiting, failed, skipped or asking. Drawings are not touched.
+ */
+export function relabelDiagrams(root: HTMLElement): void {
+  for (const el of root.querySelectorAll<HTMLElement>('.diagram[data-state]')) {
+    const state = el.dataset.state;
+    if (state === 'pending') {
+      const label = el.querySelector(':scope > .diagram-pending');
+      if (label) label.textContent = t('diagramDrawing', { name: nameOf(el) });
+    } else if (state === 'error') {
+      const error = errors.get(el);
+      if (error) showError(el, error);
+    } else if (state === 'skipped') {
+      showSkipped(el);
+    } else if (state === 'consent') {
+      const focused = el.contains(document.activeElement);
+      el.dataset.state = 'pending';
+      askConsent(root, el);
+      if (focused) el.querySelector<HTMLElement>('.diagram-no')?.focus({ preventScroll: true });
+    }
+  }
 }
 
 /** Draws the math comrak marked with `data-math-style`. */

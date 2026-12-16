@@ -2,6 +2,7 @@
 // then the system's print dialog or the backend's PDF writer.
 
 import { pendingCount } from './diagrams';
+import { errorText, language, t } from './i18n';
 import { fileName } from './nav';
 import './styles/print.css';
 import { showToast, type Shell } from './ui/shell';
@@ -81,7 +82,7 @@ async function diagramsReady(page: HTMLElement): Promise<boolean> {
     element.addEventListener('click', onClick);
     return element;
   };
-  dialog.append(message, button('不等了，直接輸出', () => stop(false)), button('取消', () => stop(true)));
+  dialog.append(message, button(t('outputNow'), () => stop(false)), button(t('cancel'), () => stop(true)));
   // Escape.
   dialog.addEventListener('cancel', (event) => {
     event.preventDefault();
@@ -92,7 +93,7 @@ async function diagramsReady(page: HTMLElement): Promise<boolean> {
   else dialog.open = true;
 
   try {
-    await waitForDiagrams(page, (n) => (message.textContent = `等待 ${n} 張圖表完成…`), abort.signal);
+    await waitForDiagrams(page, (n) => (message.textContent = t('waitDiagrams', { n })), abort.signal);
   } catch (error) {
     if (!abort.signal.aborted) throw error;
   } finally {
@@ -126,7 +127,7 @@ async function exclusively(job: () => Promise<void>): Promise<void> {
   try {
     await job();
   } catch (error) {
-    showToast(host.shell, String(error));
+    showToast(host.shell, errorText(error));
   } finally {
     busy = false;
   }
@@ -140,7 +141,7 @@ export async function printDocument(): Promise<void> {
     asPrinted(shown.page, async () => {
       // The keyboard, a later launch and the file watcher work behind the dialog.
       const now = host.current();
-      if (now?.tab !== shown.tab || now.path !== shown.path) throw '畫面上的文件已變更，未列印';
+      if (now?.tab !== shown.tab || now.path !== shown.path) throw t('printOutdated');
       return systemPrint();
     }),
   );
@@ -154,13 +155,14 @@ export async function exportPdf(tab: number, path: string): Promise<void> {
     asPrinted(shown.page, async () => {
       // The keyboard and the file watcher work behind the dialog.
       const now = host.current();
-      if (now?.tab !== tab || now.path !== path) throw '畫面上的文件已變更，未匯出 PDF';
+      if (now?.tab !== tab || now.path !== path) throw { code: 'exportOutdated' };
       let written: unknown;
       try {
         // The backend asks for the file: the page does not get to name one.
-        written = await host.invoke('export_pdf', { tab });
+        // Its dialog speaks the interface language.
+        written = await host.invoke('export_pdf', { tab, language: language() });
       } catch (error) {
-        if (error !== 'unsupported') throw error;
+        if ((error as { code?: unknown } | null)?.code !== 'unsupported') throw error;
         return systemPrint();
       }
       if (typeof written === 'string') exported(tab, written);
@@ -169,10 +171,10 @@ export async function exportPdf(tab: number, path: string): Promise<void> {
 }
 
 function exported(tab: number, path: string): void {
-  const attempt = (work: Promise<unknown>) => void work.catch((error) => showToast(host.shell, String(error)));
-  showToast(host.shell, `已匯出 ${fileName(path)}`, [
+  const attempt = (work: Promise<unknown>) => void work.catch((error) => showToast(host.shell, errorText(error)));
+  showToast(host.shell, t('exported', { name: fileName(path) }), [
     // The backend opens it, for the tab that wrote it: the page may not open paths itself.
-    ['開啟', () => attempt(host.invoke('open_file', { tab, path }))],
-    ['顯示於資料夾', () => attempt(host.reveal(path))],
+    [t('openFile'), () => attempt(host.invoke('open_file', { tab, path }))],
+    [t('revealInFolder'), () => attempt(host.reveal(path))],
   ]);
 }

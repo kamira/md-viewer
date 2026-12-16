@@ -6,27 +6,27 @@ use std::time::Duration;
 use tauri::WebviewWindow;
 use tokio::sync::oneshot;
 
-const FAILED: &str = "PDF 匯出失敗";
+use crate::error::AppError;
 
 /// Waits for the webview to say whether the file was written.
 #[cfg_attr(not(windows), allow(dead_code))]
-async fn completion(result: oneshot::Receiver<bool>, limit: Duration) -> Result<(), String> {
+async fn completion(result: oneshot::Receiver<bool>, limit: Duration) -> Result<(), AppError> {
     match tokio::time::timeout(limit, result).await {
         Ok(Ok(true)) => Ok(()),
         // An error here: the handler was dropped without being called.
-        Ok(_) => Err(FAILED.into()),
-        Err(_) => Err("PDF 匯出逾時".into()),
+        Ok(_) => Err(AppError::PdfFailed),
+        Err(_) => Err(AppError::PdfTimeout),
     }
 }
 
 /// Without WebView2 there is nothing to write with; the page prints instead.
 #[cfg(not(windows))]
-pub async fn export(_window: &WebviewWindow, _out_path: &Path) -> Result<(), String> {
-    Err("unsupported".into())
+pub async fn export(_window: &WebviewWindow, _out_path: &Path) -> Result<(), AppError> {
+    Err(AppError::Unsupported)
 }
 
 #[cfg(windows)]
-pub async fn export(window: &WebviewWindow, out_path: &Path) -> Result<(), String> {
+pub async fn export(window: &WebviewWindow, out_path: &Path) -> Result<(), AppError> {
     use std::os::windows::ffi::OsStrExt;
 
     let out: Vec<u16> = out_path.as_os_str().encode_wide().chain([0]).collect();
@@ -40,7 +40,7 @@ pub async fn export(window: &WebviewWindow, out_path: &Path) -> Result<(), Strin
                 eprintln!("cannot start the PDF export: {e}");
             }
         })
-        .map_err(|_| FAILED.to_string())?;
+        .map_err(|_| AppError::PdfFailed)?;
     completion(result, Duration::from_secs(60)).await
 }
 
@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn a_finished_export_is_reported_as_it_went() {
-        for (success, expected) in [(true, Ok(())), (false, Err("PDF 匯出失敗".to_string()))] {
+        for (success, expected) in [(true, Ok(())), (false, Err(AppError::PdfFailed))] {
             let (done, result) = oneshot::channel();
             done.send(success).unwrap();
             assert_eq!(block_on(completion(result, SOON)), expected);
@@ -105,10 +105,7 @@ mod tests {
     fn an_export_that_never_started_failed() {
         let (done, result) = oneshot::channel::<bool>();
         drop(done);
-        assert_eq!(
-            block_on(completion(result, SOON)),
-            Err("PDF 匯出失敗".into())
-        );
+        assert_eq!(block_on(completion(result, SOON)), Err(AppError::PdfFailed));
     }
 
     #[test]
@@ -116,7 +113,7 @@ mod tests {
         let (_done, result) = oneshot::channel::<bool>();
         assert_eq!(
             block_on(completion(result, SOON)),
-            Err("PDF 匯出逾時".into())
+            Err(AppError::PdfTimeout)
         );
     }
 }

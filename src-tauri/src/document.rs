@@ -2,13 +2,17 @@
 
 use std::path::Path;
 
+use crate::error::AppError;
+
 /// The text of the file, without a UTF-8 BOM.
-pub fn read_markdown(path: &Path) -> Result<String, String> {
-    let mut bytes = std::fs::read(path).map_err(|e| format!("無法讀取此檔案：{e}"))?;
+pub fn read_markdown(path: &Path) -> Result<String, AppError> {
+    let mut bytes = std::fs::read(path).map_err(|e| AppError::CannotRead {
+        detail: e.to_string(),
+    })?;
     if bytes.starts_with(b"\xEF\xBB\xBF") {
         bytes.drain(..3);
     }
-    String::from_utf8(bytes).map_err(|_| "無法以 UTF-8 讀取此檔案".to_string())
+    String::from_utf8(bytes).map_err(|_| AppError::NotUtf8)
 }
 
 /// Chinese, Japanese and Korean characters count one each; other text counts by
@@ -59,17 +63,14 @@ mod tests {
         let path = dir.path().join("big5.md");
         // "中文" in Big5.
         fs::write(&path, b"\xA4\xA4\xA4\xE5").unwrap();
-        assert_eq!(
-            read_markdown(&path),
-            Err("無法以 UTF-8 讀取此檔案".to_string())
-        );
+        assert_eq!(read_markdown(&path), Err(AppError::NotUtf8));
     }
 
     #[test]
     fn open_reports_a_missing_file_as_something_else() {
         let dir = tempdir().unwrap();
         let error = read_markdown(&dir.path().join("gone.md")).unwrap_err();
-        assert!(error.starts_with("無法讀取此檔案"), "{error}");
+        assert!(matches!(error, AppError::CannotRead { .. }), "{error:?}");
     }
 
     #[test]

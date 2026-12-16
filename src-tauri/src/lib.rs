@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod diagrams;
 pub mod document;
+pub mod error;
 pub mod files;
 pub mod images;
 pub mod pdf;
@@ -72,6 +73,8 @@ pub fn run() {
             commands::get_settings,
             commands::update_ui_settings,
             commands::open_settings_file,
+            commands::check_recent,
+            commands::clear_recent,
             commands::take_open_paths,
             commands::close_tab,
             commands::reset_tabs,

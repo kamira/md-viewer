@@ -13,7 +13,6 @@ const PICTURE: &str = r"\begin{tikzpicture}";
 /// Without this pgf draws with PDF specials under xelatex and PostScript under
 /// latex, neither of which dvisvgm turns into lines without help.
 const DRIVER: &str = "\\def\\pgfsysdriver{pgfsys-dvisvgm.def}\n";
-const REFUSED: &str = "TikZ 原始碼含不允許的指令：";
 
 // Everything a document may use. A control sequence that is neither listed here
 // nor a variable is refused.
@@ -431,8 +430,8 @@ fn formula(text: &str) -> Option<usize> {
 }
 
 fn refused(token: &str) -> DiagramError {
-    DiagramError::Failed {
-        message: format!("{REFUSED}{token}"),
+    DiagramError::TikzRefused {
+        token: token.into(),
     }
 }
 
@@ -712,9 +711,10 @@ fn compile(tools: &Toolchain, source: &str, settings: &Settings) -> Result<Strin
     if !run.success {
         let log = read_lossy(&dir.path().join("doc.log"));
         let stdout = String::from_utf8_lossy(&run.stdout);
-        return Err(DiagramError::Failed {
-            message: failure_message(&log, &stdout, run.stderr),
-        });
+        return Err(DiagramError::tool_failed(
+            failure_message(&log, &stdout, run.stderr),
+            run.code,
+        ));
     }
 
     let mut dvisvgm = restricted(&tools.dvisvgm);
@@ -723,13 +723,9 @@ fn compile(tools: &Toolchain, source: &str, settings: &Settings) -> Result<Strin
     let svg = dir.path().join("doc.svg");
     let size = fs::metadata(&svg).map(|file| file.len());
     match size {
-        Ok(size) if run.success && size > MAX_SVG_BYTES => Err(DiagramError::Failed {
-            message: "輸出過大".into(),
-        }),
+        Ok(size) if run.success && size > MAX_SVG_BYTES => Err(DiagramError::TooLarge),
         Ok(_) if run.success => Ok(read_lossy(&svg)),
-        _ => Err(DiagramError::Failed {
-            message: run.stderr,
-        }),
+        _ => Err(DiagramError::tool_failed(run.stderr, run.code)),
     }
 }
 
@@ -783,7 +779,7 @@ fn read_lossy(path: &Path) -> String {
 
 fn failed(error: std::io::Error) -> DiagramError {
     DiagramError::Failed {
-        message: error.to_string(),
+        detail: error.to_string(),
     }
 }
 
@@ -971,7 +967,7 @@ mod tests {
 
         fn failure(&self) -> String {
             match self.draw(Engine::Xelatex) {
-                Err(DiagramError::Failed { message }) => message,
+                Err(DiagramError::Failed { detail }) => detail,
                 other => panic!("{other:?}"),
             }
         }
@@ -1128,8 +1124,8 @@ mod tests {
     }
 
     fn refused(token: &str) -> DiagramError {
-        DiagramError::Failed {
-            message: format!("TikZ 原始碼含不允許的指令：{token}"),
+        DiagramError::TikzRefused {
+            token: token.into(),
         }
     }
 

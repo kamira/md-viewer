@@ -16,11 +16,12 @@ use tauri_plugin_dialog::DialogExt;
 use crate::diagrams::cache::Cache;
 use crate::diagrams::{DiagramEnv, DiagramError, render_job};
 use crate::document::{read_markdown, word_count};
+use crate::error::AppError;
 use crate::files::{self, Action};
 use crate::images;
 use crate::pdf;
 use crate::render::{DiagramJob, DiagramKind, RenderCtx, TocEntry, render};
-use crate::settings::{self, Settings, Theme};
+use crate::settings::{self, Language, Settings, Theme};
 use crate::watch::{self, WatchHandle};
 
 /// How many diagrams are drawn at a time, across all tabs and windows.
@@ -275,12 +276,12 @@ impl AppState {
         tab: &TabKey,
         ask: impl FnOnce(PathBuf, String) -> A,
         write: impl FnOnce(PathBuf) -> W,
-    ) -> Result<Option<String>, String>
+    ) -> Result<Option<String>, AppError>
     where
         A: Future<Output = Option<PathBuf>>,
-        W: Future<Output = Result<(), String>>,
+        W: Future<Output = Result<(), AppError>>,
     {
-        let doc = self.shown_path(tab).ok_or("尚未開啟文件")?;
+        let doc = self.shown_path(tab).ok_or(AppError::NoDocument)?;
         let dir = doc.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut name = doc.file_stem().unwrap_or_default().to_os_string();
         name.push(".pdf");
@@ -289,12 +290,28 @@ impl AppState {
         };
         // The dialog can stay open for long.
         if self.shown_path(tab) != Some(doc) {
-            return Err("畫面上的文件已變更，未匯出 PDF".into());
+            return Err(AppError::ExportOutdated);
         }
         check_pdf_path(&path)?;
         write(path.clone()).await?;
         self.note_exported(tab, &path);
         Ok(Some(path.to_string_lossy().into_owned()))
+    }
+
+    /// Whether the recent file `path` still exists; a missing one leaves the
+    /// list.
+    pub fn check_recent(&self, path: &str) -> Result<bool, AppError> {
+        let mut exists = true;
+        self.settings
+            .modify(|s| exists = settings::check_recent(s, path))
+            .map_err(AppError::settings_not_saved)?;
+        Ok(exists)
+    }
+
+    pub fn clear_recent(&self) -> Result<(), AppError> {
+        self.settings
+            .modify(|s| s.recent_files.clear())
+            .map_err(AppError::settings_not_saved)
     }
 
     /// The watched file at `path` was written, replaced or removed.
@@ -352,14 +369,14 @@ impl AppState {
         path: &Path,
         version: u64,
         always: bool,
-    ) -> Result<Vec<DiagramJob>, String> {
+    ) -> Result<Vec<DiagramJob>, AppError> {
         // One lock, so consent goes to the document whose jobs are returned.
         let jobs = {
             let mut tabs = lock(&self.tabs);
-            let state = tabs.get_mut(tab).ok_or("尚未開啟文件")?;
-            let doc = state.doc.as_ref().ok_or("尚未開啟文件")?;
+            let state = tabs.get_mut(tab).ok_or(AppError::NoDocument)?;
+            let doc = state.doc.as_ref().ok_or(AppError::NoDocument)?;
             if doc.version != version || doc.path != path {
-                return Err("畫面上的文件已變更，未執行 TikZ".into());
+                return Err(AppError::TikzOutdated);
             }
             let jobs: Vec<DiagramJob> = doc
                 .jobs
@@ -375,7 +392,7 @@ impl AppState {
         if always {
             self.settings
                 .modify(|s| settings::trust_tikz(s, path))
-                .map_err(|e| format!("無法儲存設定：{e}"))?;
+                .map_err(AppError::settings_not_saved)?;
         }
         Ok(jobs)
     }
@@ -422,11 +439,8 @@ impl AppState {
 
 fn draw(tab: u64, version: u64, job: &DiagramJob, env: &DiagramEnv) -> DiagramReady {
     // A panic must not take a worker with it, or leave the frontend waiting.
-    let result = catch_unwind(AssertUnwindSafe(|| render_job(job, env))).unwrap_or_else(|_| {
-        Err(DiagramError::Failed {
-            message: "繪圖程式發生錯誤".into(),
-        })
-    });
+    let result = catch_unwind(AssertUnwindSafe(|| render_job(job, env)))
+        .unwrap_or(Err(DiagramError::Crashed));
     let (svg, error) = match result {
         Ok(svg) => (Some(svg), None),
         Err(error) => (None, Some(error)),
@@ -464,12 +478,14 @@ pub async fn open_document(
     state: State<'_, AppState>,
     tab: u64,
     path: String,
-) -> Result<DocumentPayload, String> {
+) -> Result<DocumentPayload, AppError> {
     // Not `canonicalize`: its `\\?\` paths confuse the external tools.
-    let path = std::path::absolute(&path).map_err(|e| format!("無法讀取此檔案：{e}"))?;
+    let path = std::path::absolute(&path).map_err(|e| AppError::CannotRead {
+        detail: e.to_string(),
+    })?;
     let shown = path.to_string_lossy().into_owned();
     let tab_key = key(window.label(), tab);
-    let version = state.begin(&tab_key).ok_or("分頁已關閉")?;
+    let version = state.begin(&tab_key).ok_or(AppError::TabClosed)?;
 
     // Watching starts before reading, so no save falls in between.
     let watcher = {
@@ -500,10 +516,12 @@ pub async fn open_document(
             doc_dir: file.parent().map(Path::to_path_buf).unwrap_or_default(),
             image_url_base,
         };
-        Ok::<_, String>((render(&text, &ctx), word_count(&text)))
+        Ok::<_, AppError>((render(&text, &ctx), word_count(&text)))
     })
     .await
-    .map_err(|e| format!("無法顯示此檔案：{e}"))??;
+    .map_err(|e| AppError::CannotShow {
+        detail: e.to_string(),
+    })??;
 
     let title = path
         .file_name()
@@ -551,7 +569,7 @@ pub fn allow_tikz(
     path: String,
     version: u64,
     always: bool,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let tab = key(window.label(), tab);
     let path = PathBuf::from(path);
     let jobs = state.allow_tikz(&tab, &path, version, always)?;
@@ -577,26 +595,41 @@ pub fn update_ui_settings(
     theme: Option<Theme>,
     toc_width: Option<u32>,
     toc_visible: Option<bool>,
-) -> Result<(), String> {
+    language: Option<Language>,
+) -> Result<(), AppError> {
     state
         .settings
         .modify(|s| {
             s.theme = theme.unwrap_or(s.theme);
+            s.language = language.unwrap_or(s.language);
             s.toc_width = toc_width.unwrap_or(s.toc_width);
             s.toc_visible = toc_visible.unwrap_or(s.toc_visible);
         })
-        .map_err(|e| format!("無法儲存設定：{e}"))
+        .map_err(AppError::settings_not_saved)
+}
+
+/// Whether a recent file still exists; one that does not leaves the list.
+#[tauri::command]
+pub fn check_recent(state: State<'_, AppState>, path: String) -> Result<bool, AppError> {
+    state.check_recent(&path)
+}
+
+#[tauri::command]
+pub fn clear_recent(state: State<'_, AppState>) -> Result<(), AppError> {
+    state.clear_recent()
 }
 
 /// Opens the settings file in the user's editor, writing it first if needed.
 #[tauri::command]
-pub fn open_settings_file(state: State<'_, AppState>) -> Result<(), String> {
+pub fn open_settings_file(state: State<'_, AppState>) -> Result<(), AppError> {
     let path = settings::settings_path();
     state
         .settings
         .create_if_missing(&path)
-        .map_err(|e| format!("無法儲存設定：{e}"))?;
-    tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| format!("無法開啟設定檔：{e}"))
+        .map_err(AppError::settings_not_saved)?;
+    tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| AppError::SettingsNotOpened {
+        detail: e.to_string(),
+    })
 }
 
 /// The page starts: forget the tabs of an earlier page of this window.
@@ -661,41 +694,61 @@ pub fn open_file(
     state: State<'_, AppState>,
     tab: u64,
     path: String,
-) -> Result<&'static str, String> {
+) -> Result<&'static str, AppError> {
     let path = PathBuf::from(path);
     if !state.linked(&key(window.label(), tab), &path) {
-        return Err("文件中沒有這個連結".into());
+        return Err(AppError::NotLinked);
     }
     match files::action_for(&path)? {
         Action::Open(file) => tauri_plugin_opener::open_path(file, None::<&str>)
             .map(|()| "opened")
-            .map_err(|e| format!("無法開啟檔案：{e}")),
+            .map_err(|e| AppError::CannotOpen {
+                detail: e.to_string(),
+            }),
         Action::Reveal(file) => tauri_plugin_opener::reveal_item_in_dir(file)
             .map(|()| "revealed")
-            .map_err(|e| format!("無法在資料夾中顯示：{e}")),
+            .map_err(|e| AppError::CannotReveal {
+                detail: e.to_string(),
+            }),
     }
 }
 
 /// The dialog lets any name be typed; only a PDF gets written.
-fn check_pdf_path(path: &Path) -> Result<(), String> {
+fn check_pdf_path(path: &Path) -> Result<(), AppError> {
     let pdf = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
     if pdf && path.is_absolute() {
         Ok(())
     } else {
-        Err("只能匯出為 .pdf 檔".into())
+        Err(AppError::PdfOnly)
+    }
+}
+
+/// The save dialog's title and file-type name. The page sends the language it
+/// shows; `System` does not reach here from it.
+fn pdf_dialog_text(language: Language) -> (&'static str, &'static str) {
+    match language {
+        Language::En => ("Export PDF", "PDF document"),
+        Language::ZhTw | Language::System => ("匯出 PDF", "PDF 文件"),
     }
 }
 
 /// The user's choice of a file to export to, offered as `name` in `dir`.
-async fn ask_pdf_path(window: &WebviewWindow, dir: PathBuf, name: String) -> Option<PathBuf> {
+async fn ask_pdf_path(
+    window: &WebviewWindow,
+    language: Language,
+    dir: PathBuf,
+    name: String,
+) -> Option<PathBuf> {
+    let (title, file_type) = pdf_dialog_text(language);
     let (chosen, choice) = tokio::sync::oneshot::channel();
     window
         .dialog()
         .file()
         .set_parent(window)
-        .add_filter("PDF", &["pdf"])
+        .set_title(title)
+        .add_filter(file_type, &["pdf"])
         .set_directory(dir)
         .set_file_name(name)
         .save_file(move |path| {
@@ -712,16 +765,17 @@ pub async fn export_pdf(
     window: WebviewWindow,
     state: State<'_, AppState>,
     tab: u64,
-) -> Result<Option<String>, String> {
+    language: Language,
+) -> Result<Option<String>, AppError> {
     // Before asking for a file that could not be written.
     if cfg!(not(windows)) {
-        return Err("unsupported".into());
+        return Err(AppError::Unsupported);
     }
     let window = &window;
     state
         .export(
             &key(window.label(), tab),
-            |dir, name| ask_pdf_path(window, dir, name),
+            |dir, name| ask_pdf_path(window, language, dir, name),
             |path| async move { pdf::export(window, &path).await },
         )
         .await
@@ -1195,11 +1249,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pdf_dialog_text_follows_the_language() {
+        assert_eq!(pdf_dialog_text(Language::ZhTw), ("匯出 PDF", "PDF 文件"));
+        assert_eq!(
+            pdf_dialog_text(Language::En),
+            ("Export PDF", "PDF document")
+        );
+        // The page resolves the language first; Chinese is the fallback.
+        assert_eq!(pdf_dialog_text(Language::System), ("匯出 PDF", "PDF 文件"));
+    }
+
+    #[test]
+    fn clearing_empties_the_recent_files() {
+        let (store, kept) = memory_store();
+        let state = AppState::new(store);
+        kept.lock().unwrap().recent_files = vec!["a.md".into(), "b.md".into()];
+        state.clear_recent().unwrap();
+        assert!(kept.lock().unwrap().recent_files.is_empty());
+    }
+
     struct Exported {
         /// The folder and name the dialog was given.
         offered: Option<(PathBuf, String)>,
         written: Vec<PathBuf>,
-        outcome: Result<Option<String>, String>,
+        outcome: Result<Option<String>, AppError>,
     }
 
     /// Runs an export of `tab` whose dialog answers `answer`.
@@ -1298,7 +1372,7 @@ mod tests {
             open(&state, &tab(T1), "D:/d/b.md", vec![]);
         });
         assert!(done.written.is_empty());
-        assert_eq!(done.outcome, Err("畫面上的文件已變更，未匯出 PDF".into()));
+        assert_eq!(done.outcome, Err(AppError::ExportOutdated));
 
         let done = export(&state, Some("D:/d/x.pdf"), || state.close_tab(&tab(T1)));
         assert!(done.written.is_empty() && done.outcome.is_err());

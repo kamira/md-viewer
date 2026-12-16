@@ -7,13 +7,23 @@ import {
   bufferBackendResult,
   flushBuffered,
   redrawFrontendDiagrams,
+  relabelDiagrams,
   renderFrontendDiagrams,
   renderMath,
   type BackendResult,
   type Theme,
 } from './diagrams';
+import { errorText, t } from './i18n';
 import { fileName, History, type Entry } from './nav';
-import { activeHeadingId, buildToc, jumpHolds, showActiveHeading, type Jump, type TocEntry } from './ui/toc';
+import {
+  activeHeadingId,
+  buildToc,
+  jumpHolds,
+  relabelToc,
+  showActiveHeading,
+  type Jump,
+  type TocEntry,
+} from './ui/toc';
 
 /** What `open_document` returns. */
 export interface DocumentPayload {
@@ -51,11 +61,26 @@ interface Request {
   kind: 'open' | 'reload' | 'changed';
 }
 
-/** The status bar's text for a tab. */
+/** What the status bar says for a tab, kept as data so it can be said in another language. */
 export interface Status {
-  refresh: string;
-  diagrams: string;
-  words: string;
+  refresh?: { kind: 'refreshed'; time: string } | { kind: 'revealed'; name: string };
+  diagrams?: { done: number; total: number };
+  words?: number;
+}
+
+/** The status bar's three texts, in the interface language. */
+export function statusText(status: Status | undefined): { refresh: string; diagrams: string; words: string } {
+  const { refresh, diagrams, words } = status ?? {};
+  return {
+    refresh:
+      refresh?.kind === 'refreshed'
+        ? t('refreshedAt', { time: refresh.time })
+        : refresh?.kind === 'revealed'
+          ? t('revealed', { name: refresh.name })
+          : '',
+    diagrams: diagrams ? t('diagramsDone', diagrams) : '',
+    words: words === undefined ? '' : t('words', { n: words.toLocaleString() }),
+  };
 }
 
 const node = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string): HTMLElementTagNameMap[K] => {
@@ -75,7 +100,7 @@ export class Tab {
   readonly page: HTMLElement;
   /** The contents list. */
   readonly toc: HTMLElement;
-  readonly status: Status = { refresh: '', diagrams: '', words: '' };
+  readonly status: Status = {};
   doc?: DocumentPayload;
   private readonly label: HTMLElement;
   private readonly close: HTMLButtonElement;
@@ -115,6 +140,9 @@ export class Tab {
     this.button.setAttribute('role', 'presentation');
     this.handle = node('div', 'tab-handle');
     this.handle.setAttribute('role', 'tab');
+    this.handle.id = `tab-${id}`;
+    this.handle.setAttribute('aria-controls', `page-${id}`);
+    this.handle.setAttribute('aria-selected', 'false');
     this.handle.tabIndex = -1;
     this.label = node('span', 'tab-title');
     const spinner = node('span', 'tab-spinner');
@@ -145,6 +173,9 @@ export class Tab {
     });
 
     this.scroller = node('div', 'page');
+    this.scroller.id = `page-${id}`;
+    this.scroller.setAttribute('role', 'tabpanel');
+    this.scroller.setAttribute('aria-labelledby', this.handle.id);
     this.page = node('article', 'markdown-body');
     this.scroller.append(this.page);
     this.toc = node('nav', 'toc-list');
@@ -185,6 +216,11 @@ export class Tab {
     }
   }
 
+  /** Puts the keyboard on the tab in the tab row. */
+  focus(): void {
+    this.handle.focus();
+  }
+
   hide(): void {
     this.keptScroll = this.scroller.scrollTop;
     this.scroller.hidden = this.toc.hidden = true;
@@ -201,6 +237,13 @@ export class Tab {
     this.scroller.remove();
     this.toc.remove();
     void this.host.invoke('close_tab', { tab: this.id }).catch(() => {});
+  }
+
+  /** Says everything of the tab again in the interface language; the document stays as it is. */
+  relabel(): void {
+    this.paintButton();
+    relabelToc(this.toc);
+    relabelDiagrams(this.page);
   }
 
   /** Draws the diagrams again if the theme changed since they were drawn. */
@@ -259,7 +302,7 @@ export class Tab {
   private failed(request: Request, error: unknown): void {
     this.request = undefined;
     this.paintButton();
-    this.host.toast(String(error));
+    this.host.toast(errorText(error));
     if (!this.doc) {
       if (request.kind === 'open') this.host.failed(this);
     } else if (this.stale || this.overtaken) {
@@ -287,12 +330,11 @@ export class Tab {
     flushBuffered(this.page, payload.version, this.early);
 
     buildToc(this.toc, payload.toc, (id) => this.jumpTo(id));
-    this.status.words = `${payload.wordCount.toLocaleString()} 字`;
+    this.status.words = payload.wordCount;
     if (request.kind === 'changed') {
-      const time = this.host.now().toTimeString().slice(0, 5);
-      this.status.refresh = `已於 ${time} 自動重新整理`;
+      this.status.refresh = { kind: 'refreshed', time: this.host.now().toTimeString().slice(0, 5) };
     } else if (!reading) {
-      this.status.refresh = '';
+      this.status.refresh = undefined;
     }
     this.countDiagrams();
     this.goToPlace(place);
@@ -427,7 +469,7 @@ export class Tab {
         '.diagram[data-lang="tikz"][data-state="pending"][data-consent="allowed"]',
       );
       for (const el of waiting) {
-        const failed = { type: 'failed', message: String(error) } as const;
+        const failed = { type: 'failed', detail: errorText(error) } as const;
         // Does nothing if another page is shown by now.
         applyBackendResult(this.page, this.doc?.version ?? 0, { version, id: el.dataset.id ?? '', error: failed });
       }
@@ -436,7 +478,7 @@ export class Tab {
 
   /** Says in the status bar that a file was only shown in its folder. */
   revealed(path: string): void {
-    this.status.refresh = `已在資料夾中顯示：${fileName(path)}`;
+    this.status.refresh = { kind: 'revealed', name: fileName(path) };
     this.host.changed(this);
   }
 
@@ -445,7 +487,7 @@ export class Tab {
   private paintButton(): void {
     this.label.textContent = this.title;
     this.handle.title = this.path;
-    this.close.setAttribute('aria-label', `關閉 ${this.title}`);
+    this.close.setAttribute('aria-label', t('closeTab', { name: this.title }));
     this.button.classList.toggle('loading', this.loading);
     this.handle.setAttribute('aria-busy', String(this.loading));
   }
@@ -454,9 +496,10 @@ export class Tab {
     const total = this.doc ? this.doc.frontendDiagrams + this.doc.backendDiagrams : 0;
     // Finished: drawn, failed or skipped. Waiting for consent is not.
     const unfinished = this.page.querySelectorAll('.diagram[data-state="pending"], .diagram[data-state="consent"]').length;
-    const text = total ? `圖表 ${Math.max(0, total - unfinished)}/${total} 完成` : '';
-    if (text === this.status.diagrams) return;
-    this.status.diagrams = text;
+    const done = Math.max(0, total - unfinished);
+    const was = this.status.diagrams;
+    if (total ? was?.done === done && was.total === total : !was) return;
+    this.status.diagrams = total ? { done, total } : undefined;
     this.host.changed(this);
   }
 
@@ -465,7 +508,7 @@ export class Tab {
     try {
       await work;
     } catch (error) {
-      this.host.toast(String(error));
+      this.host.toast(errorText(error));
     }
   }
 }

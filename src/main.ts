@@ -1,5 +1,6 @@
 // Connects the viewer to Tauri and to the window's events.
 
+import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -24,6 +25,9 @@ const viewer = new Viewer(shell, {
   setTitle: (title) => void appWindow.setTitle(title),
   prefersDark: () => dark.matches,
   now: () => new Date(),
+  systemLanguage: () => navigator.language,
+  exit: () => void appWindow.close(),
+  appVersion: () => getVersion(),
 });
 
 initPrinting({
@@ -40,7 +44,10 @@ shell.exportButton.addEventListener('click', () => {
 });
 
 installLinkHandler(document, (href) => void viewer.followLink(href));
-document.addEventListener('keydown', (event) => viewer.handleKey(event));
+// Key up too: Alt alone, pressed and let go, goes to the menu bar.
+for (const type of ['keydown', 'keyup'] as const) {
+  document.addEventListener(type, (event) => viewer.handleKey(event));
+}
 for (const type of ['mousedown', 'mouseup'] as const) {
   document.addEventListener(type, (event) => viewer.handleMouseButton(event));
 }

@@ -1,16 +1,15 @@
 // The table of contents, its folding, and which of its headings the reader is in.
 
+import { t } from '../i18n';
+
 export interface TocEntry {
   level: number;
   text: string;
   id: string;
 }
 
-/** Interface text of the contents, in one place for the coming translation catalog. */
-const STRINGS = {
-  /** Spoken name of a fold toggle; its state comes from `aria-expanded`. */
-  toggle: (heading: string) => `「${heading}」的子標題`,
-};
+/** Spoken name of a fold toggle; its state comes from `aria-expanded`. */
+const toggleLabel = (heading: string) => t('tocToggle', { heading });
 
 const EXPANDED = '▾';
 const FOLDED = '▸';
@@ -47,7 +46,7 @@ export function buildToc(container: HTMLElement, toc: TocEntry[], onPick: (id: s
       toggle.className = 'toc-toggle';
       // ← and → on the item do the same from the keyboard.
       toggle.tabIndex = -1;
-      toggle.setAttribute('aria-label', STRINGS.toggle(entry.text));
+      toggle.setAttribute('aria-label', toggleLabel(entry.text));
       toggle.addEventListener('click', () => setFolded(container, index, !state.folded.has(index)));
       row.append(toggle);
     }
@@ -72,6 +71,14 @@ export function buildToc(container: HTMLElement, toc: TocEntry[], onPick: (id: s
   });
   container.replaceChildren(...state.rows);
   renderFolds(state);
+}
+
+/** Names the fold toggles again, in the interface language. */
+export function relabelToc(container: HTMLElement): void {
+  const state = states.get(container);
+  state?.rows.forEach((row, index) =>
+    row.querySelector('.toc-toggle')?.setAttribute('aria-label', toggleLabel(state.entries[index].text)),
+  );
 }
 
 /** Marks the heading the reader is in, or its nearest visible ancestor while it is folded away. */

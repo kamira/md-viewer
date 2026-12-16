@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLanguage } from '../i18n';
 import {
   applyBackendResult,
   bufferBackendResult,
@@ -8,6 +9,7 @@ import {
   loaders,
   pendingCount,
   redrawFrontendDiagrams,
+  relabelDiagrams,
   renderFrontendDiagrams,
   renderMath,
   type BackendResult,
@@ -189,11 +191,11 @@ describe('backend results', () => {
     await renderFrontendDiagrams(root, 'light');
     const opened = vi.fn();
     hooks.onOpenSettings = opened;
-    applyBackendResult(root, 1, ready('dg-0', { type: 'missingTool', tool: 'Java', hint: '請安裝 Java。' }));
+    applyBackendResult(root, 1, ready('dg-0', { type: 'missingTool', tool: 'Java' }));
     const el = first(root);
     expect(el.dataset.state).toBe('error');
     expect(el.textContent).toContain('PlantUML 圖無法顯示：找不到 Java');
-    expect(el.textContent).toContain('請安裝 Java。');
+    expect(el.textContent).toContain('請安裝 Java 並下載 plantuml.jar');
     expect(el.querySelector('details > pre')?.textContent).toBe('A -> B');
     const link = [...el.querySelectorAll('button')].find((b) => b.textContent === '開啟設定檔')!;
     link.click();
@@ -202,13 +204,47 @@ describe('backend results', () => {
 
   it('titles failures and timeouts', () => {
     const root = page(box('pikchr', 'a', 'dg-0'), box('tikz', 'b', 'dg-1'));
-    applyBackendResult(root, 1, ready('dg-0', { type: 'failed', message: '<b>bad</b>' }));
+    applyBackendResult(root, 1, ready('dg-0', { type: 'failed', detail: '<b>bad</b>' }));
     applyBackendResult(root, 1, ready('dg-1', { type: 'timeout', secs: 15 }));
     expect(diagrams(root)[0].textContent).toContain('Pikchr 圖繪製失敗');
     expect(diagrams(root)[0].textContent).toContain('<b>bad</b>');
     expect(diagrams(root)[0].querySelector('b')).toBeNull();
     expect(diagrams(root)[1].textContent).toContain('TikZ 圖繪製逾時（15 秒）');
     expect(root.textContent).not.toContain('開啟設定檔');
+  });
+
+  it('says what the backend reports by kind, in words of the interface', () => {
+    const root = page(box('d2', 'a', 'dg-0'), box('plantuml', 'b', 'dg-1'));
+    applyBackendResult(root, 1, ready('dg-0', { type: 'exitCode', code: 3 }));
+    applyBackendResult(root, 1, ready('dg-1', { type: 'refRefused', path: '//server/a' }));
+    expect(diagrams(root)[0].textContent).toContain('工具結束碼 3');
+    expect(diagrams(root)[1].textContent).toContain('不允許的引用路徑：//server/a');
+  });
+});
+
+describe('language', () => {
+  afterEach(() => setLanguage('zh-TW'));
+
+  it('puts the boxes on screen into the new language: waiting, failed, skipped and asking', async () => {
+    const root = page(box('d2', 'a', 'dg-0'), box('plantuml', 'b', 'dg-1'), box('tikz', 'c', 'dg-2'), box('mermaid', 'd'));
+    await renderFrontendDiagrams(root, 'light', {});
+    applyBackendResult(root, 1, ready('dg-1', { type: 'missingTool', tool: 'Java' }));
+    applyBackendResult(root, 1, ready('dg-2', { type: 'consentRequired' }));
+    setLanguage('en');
+    relabelDiagrams(root);
+    const [d2, puml, tikz, mermaid] = diagrams(root);
+    expect(d2.textContent).toBe('Drawing D2 diagram…');
+    expect(puml.textContent).toContain('PlantUML diagram cannot be shown: Java not found');
+    expect(puml.textContent).toContain('Install Java');
+    expect(puml.querySelector('details > pre')?.textContent).toBe('b');
+    expect(tikz.dataset.state).toBe('consent');
+    expect(tikz.textContent).toContain('Run once');
+    expect(mermaid.textContent).toBe('Drawing Mermaid diagram…');
+    expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    (tikz.querySelector('.diagram-no') as HTMLElement).click();
+    setLanguage('zh-TW');
+    relabelDiagrams(root);
+    expect(tikz.textContent).toContain('已略過 TikZ 圖');
   });
 });
 
@@ -311,7 +347,7 @@ describe('TikZ consent', () => {
     expect(diagrams(root)[1].querySelector('button')).toBeNull();
 
     applyBackendResult(root, 1, ready('dg-0', '<svg class="a"/>'));
-    applyBackendResult(root, 1, ready('dg-1', { type: 'failed', message: 'no' }));
+    applyBackendResult(root, 1, ready('dg-1', { type: 'failed', detail: 'no' }));
     expect(first(root).querySelector('svg.a')).not.toBeNull();
     expect(diagrams(root)[1].querySelector('details > pre')?.textContent).toBe('\\draw b;');
   });

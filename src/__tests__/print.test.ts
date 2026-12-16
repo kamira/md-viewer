@@ -214,7 +214,7 @@ describe('exportPdf', () => {
   it('leaves the choice of file to the backend and names what it wrote', async () => {
     await exportPdf(1, DOC);
     // No path goes from the page.
-    expect(log).toEqual(['light', ['export_pdf', { tab: 1 }], 'restore']);
+    expect(log).toEqual(['light', ['export_pdf', { tab: 1, language: 'zh-TW' }], 'restore']);
     expect(shell.toast.hidden).toBe(false);
     expect(shell.toast.textContent).toContain('已匯出 architecture.pdf');
   });
@@ -222,7 +222,7 @@ describe('exportPdf', () => {
   it('says nothing when no file is chosen', async () => {
     backend = async () => null;
     await exportPdf(1, DOC);
-    expect(log).toEqual(['light', ['export_pdf', { tab: 1 }], 'restore']);
+    expect(log).toEqual(['light', ['export_pdf', { tab: 1, language: 'zh-TW' }], 'restore']);
     expect(shell.toast.hidden).toBe(true);
   });
 
@@ -265,9 +265,9 @@ describe('exportPdf', () => {
   });
 
   it('falls back to the print dialog where the backend cannot export', async () => {
-    backend = async () => Promise.reject('unsupported');
+    backend = async () => Promise.reject({ code: 'unsupported' });
     await exportPdf(1, DOC);
-    expect(log).toEqual(['light', ['export_pdf', { tab: 1 }], 'window.print', 'restore']);
+    expect(log).toEqual(['light', ['export_pdf', { tab: 1, language: 'zh-TW' }], 'window.print', 'restore']);
     expect(shell.toast.hidden).toBe(true);
   });
 
