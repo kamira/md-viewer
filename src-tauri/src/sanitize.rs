@@ -89,7 +89,7 @@ fn cleaner(
         .add_tags(["details", "summary", "input", "section", "sup", "sub"])
         .add_generic_attributes(["class", "id"])
         .add_tag_attributes("input", ["type", "checked", "disabled"])
-        .add_tag_attributes("div", ["data-lang", "data-id", "data-state"])
+        .add_tag_attributes("div", ["data-lang", "data-id", "data-state", "data-large"])
         .add_tag_attributes("span", ["data-math-style"])
         .add_tag_attributes("code", ["data-math-style"])
         // `data` is narrowed to images by the attribute filter.
@@ -590,7 +590,7 @@ mod tests {
             doc_dir: std::env::temp_dir(),
             image_url_base: "http://mdimg.localhost/".to_string(),
         };
-        render(markdown, &ctx).html
+        render(markdown, &ctx).expect("not too deep").html
     }
 
     fn assert_without(out: &str, banned: &[&str]) {
@@ -680,6 +680,7 @@ mod tests {
             "![a](http://mdimg.localhost/1/0)\n\n<img src=\"http://mdimg.localhost/1/0\">\n\n![b](pic.png)\n\n[c](mdimg://localhost/1/0)",
             &ctx,
         )
+        .expect("not too deep")
         .html;
         assert_eq!(out.matches("mdimg").count(), 1, "{out}");
         assert!(

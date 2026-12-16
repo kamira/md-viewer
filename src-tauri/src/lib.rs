@@ -4,6 +4,8 @@ pub mod document;
 pub mod error;
 pub mod files;
 pub mod images;
+pub mod limits;
+pub mod nesting;
 pub mod pdf;
 pub mod render;
 pub mod sanitize;
@@ -69,6 +71,8 @@ pub fn run() {
             commands::open_file,
             commands::open_document,
             commands::allow_tikz,
+            commands::allow_image,
+            commands::draw_large_diagram,
             commands::resolve_link,
             commands::get_settings,
             commands::update_ui_settings,

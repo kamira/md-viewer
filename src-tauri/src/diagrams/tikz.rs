@@ -1421,7 +1421,8 @@ mod tests {
                 doc_dir: samples,
                 image_url_base: "http://mdimg.localhost/".into(),
             },
-        );
+        )
+        .expect("not too deep");
         assert_eq!(rendered.frontend_diagrams, 5);
         assert_eq!(rendered.images.len(), 1);
         assert!(!rendered.html.contains("<script"));
