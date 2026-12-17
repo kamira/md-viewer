@@ -663,6 +663,42 @@ mod tests {
         assert!(took < std::time::Duration::from_secs(3), "{took:?}");
     }
 
+    // One formatting element with a long attribute, opened again before every
+    // text: 100 KB made 208 MB of sanitized HTML.
+    #[test]
+    fn an_attribute_copied_again_and_again_is_not_rendered() {
+        let markdown = format!("<div><b title=\"{}\"></div>", "A".repeat(50 * 1024))
+            + &"<div>x</div>".repeat(4_166)
+            + "\n";
+        let start = std::time::Instant::now();
+        let result = super::render(&markdown, &ctx());
+        let took = start.elapsed();
+        assert!(
+            matches!(result, Err(TooComplex::Large { .. })),
+            "{:?}",
+            result.err()
+        );
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    }
+
+    // A long document of tables and links, attributes and all, is rendered.
+    #[test]
+    fn a_large_document_of_tables_and_links_is_rendered() {
+        let table = format!(
+            "| {} |\n|{}\n{}\n",
+            vec!["head"; 30].join(" | "),
+            "---|".repeat(30),
+            format!(
+                "| {} |\n",
+                vec!["[cell](https://example.com/a/long/path \"title\")"; 30].join(" | ")
+            )
+            .repeat(200),
+        );
+        let markdown = format!("# Data\n\n{table}\n").repeat(10);
+        assert!(markdown.len() > 1024 * 1024);
+        assert!(super::render(&markdown, &ctx()).is_ok());
+    }
+
     // A document that nests deep, but no deeper than the limit, with plenty of
     // ordinary content down there, is still rendered.
     #[test]

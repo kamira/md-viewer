@@ -1392,7 +1392,7 @@ describe('a document that nests too deeply', () => {
     void viewer.open(A);
     await last(opens).fail({ code: 'tooLarge', elements: 1_234_567 });
     expect(dialog()!.textContent).toContain(
-      '此文件的結構異常龐大（約 1,234,567 個元素），開啟可能讓程式長時間沒有回應或用光記憶體。',
+      '此文件的結構異常龐大，開啟可能讓程式長時間沒有回應或用光記憶體。',
     );
     button('以純文字顯示').click();
     await settle();
@@ -1411,12 +1411,29 @@ describe('a document that nests too deeply', () => {
     button('以純文字顯示').click();
     await settle();
     expect(dialog()!.querySelector('h2')!.textContent).toBe('b.md');
-    expect(dialog()!.textContent).toContain('約 70,000 個元素');
+    expect(dialog()!.textContent).toContain('此文件的結構異常龐大');
     button('取消').click();
     await settle();
     expect(dialog()).toBeNull();
     expect(called('open_document').filter((args) => args?.plain)).toEqual([{ tab: 1, path: A, plain: true }]);
     expect(tabNames()).toEqual(['a.md']);
+  });
+
+  it('asks a tab once when its file is saved again while it asks', async () => {
+    await show(A);
+    viewer.onDocumentChanged(1, A);
+    await last(opens).fail(tooDeep);
+    viewer.onDocumentChanged(1, A);
+    await last(opens).fail(tooDeep);
+    expect(shell.root.querySelectorAll('.app-dialog')).toHaveLength(1);
+    button('以純文字顯示').click();
+    await settle();
+    // The one answer is for the latest read, and nothing more is asked.
+    expect(dialog()).toBeNull();
+    expect(called('open_document').filter((args) => args?.plain)).toEqual([{ tab: 1, path: A, plain: true }]);
+    await last(opens).done({ html: '<pre class="plain-source">x</pre>', toc: [], plain: true });
+    expect(dialog()).toBeNull();
+    expect(page().querySelector('pre.plain-source')).not.toBeNull();
   });
 
   it('does not ask about a tab closed while it waited', async () => {

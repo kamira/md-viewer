@@ -81,7 +81,7 @@ const zhTW = {
 
   // Limits.
   tooDeep: '此文件巢狀層數異常深（{n} 層），開啟可能讓程式長時間沒有回應。',
-  tooLarge: '此文件的結構異常龐大（約 {n} 個元素），開啟可能讓程式長時間沒有回應或用光記憶體。',
+  tooLarge: '此文件的結構異常龐大，開啟可能讓程式長時間沒有回應或用光記憶體。',
   showPlain: '以純文字顯示',
   imageTooLarge: '圖片太大（{size}），未載入',
   imageTotalTooLarge: '文件的圖片總量太大，這張圖片（{size}）未載入',
@@ -94,7 +94,7 @@ const zhTW = {
   errTikzOutdated: '畫面上的文件已變更，未執行 TikZ',
   errOutdated: '畫面上的文件已變更',
   errTooDeep: '此文件巢狀層數異常深（{depth} 層），開啟可能讓程式長時間沒有回應。',
-  errTooLarge: '此文件的結構異常龐大（約 {elements} 個元素），開啟可能讓程式長時間沒有回應或用光記憶體。',
+  errTooLarge: '此文件的結構異常龐大，開啟可能讓程式長時間沒有回應或用光記憶體。',
   errSettingsNotSaved: '無法儲存設定',
   errSettingsNotOpened: '無法開啟設定檔',
   errCannotRead: '無法讀取此檔案',
@@ -233,7 +233,7 @@ const en: Catalog = {
   tooDeep:
     'This document nests unusually deeply ({n} levels). Opening it could leave the application unresponsive for a long time.',
   tooLarge:
-    'This document’s structure is unusually large (about {n} elements). Opening it could leave the application unresponsive or out of memory.',
+    'This document’s structure is unusually large. Opening it could leave the application unresponsive or out of memory.',
   showPlain: 'Show as plain text',
   imageTooLarge: 'Image too large ({size}); not loaded',
   imageTotalTooLarge: 'The document’s images are too large in total; this one ({size}) was not loaded',
@@ -247,7 +247,7 @@ const en: Catalog = {
   errTooDeep:
     'This document nests unusually deeply ({depth} levels). Opening it could leave the application unresponsive for a long time.',
   errTooLarge:
-    'This document’s structure is unusually large (about {elements} elements). Opening it could leave the application unresponsive or out of memory.',
+    'This document’s structure is unusually large. Opening it could leave the application unresponsive or out of memory.',
   errSettingsNotSaved: 'Cannot save the settings',
   errSettingsNotOpened: 'Cannot open the settings file',
   errCannotRead: 'Cannot read this file',

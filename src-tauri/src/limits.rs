@@ -28,6 +28,19 @@ pub fn max_elements(html_len: usize) -> usize {
 pub const DEPTHS_PER_BYTE: usize = 64;
 pub const EXTRA_DEPTHS: usize = 1_000_000;
 
+/// Attributes the parser copies come with every copy: one `<b title="…">`
+/// reopened before every text after it brings its title again each time, so
+/// the sanitizer's output grows with the square of the input while the
+/// elements stay few. The attributes of all elements together, names and
+/// values, may take the HTML's own bytes and this much more; ordinary documents
+/// write every attribute they have, and the parser's few copies of them fit.
+pub const EXTRA_ATTRIBUTE_BYTES: usize = 1024 * 1024;
+
+/// The most bytes the attributes of all elements of `html_len` bytes of HTML may add up to.
+pub fn max_attribute_bytes(html_len: usize) -> usize {
+    html_len.saturating_add(EXTRA_ATTRIBUTE_BYTES)
+}
+
 /// The most the depths of all elements of `html_len` bytes of HTML may add up to.
 pub fn max_depths(html_len: usize) -> usize {
     html_len

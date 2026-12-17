@@ -268,15 +268,16 @@ describe('words for the limits', () => {
   });
 
   it('the too-large message, in both languages', () => {
-    expect(t('tooLarge', { n: '70,000' })).toBe(
-      '此文件的結構異常龐大（約 70,000 個元素），開啟可能讓程式長時間沒有回應或用光記憶體。',
-    );
-    expect(errorText({ code: 'tooLarge', elements: 70000 })).toContain('（約 70000 個元素）');
+    // No count: a document can be too large with few elements and long attributes.
+    expect(t('tooLarge')).toBe('此文件的結構異常龐大，開啟可能讓程式長時間沒有回應或用光記憶體。');
+    expect(errorText({ code: 'tooLarge', elements: 70000 })).toBe('此文件的結構異常龐大，開啟可能讓程式長時間沒有回應或用光記憶體。');
     setLanguage('en');
-    expect(t('tooLarge', { n: '70,000' })).toBe(
-      'This document’s structure is unusually large (about 70,000 elements). Opening it could leave the application unresponsive or out of memory.',
+    expect(t('tooLarge')).toBe(
+      'This document’s structure is unusually large. Opening it could leave the application unresponsive or out of memory.',
     );
-    expect(errorText({ code: 'tooLarge', elements: 70000 })).toContain('(about 70000 elements)');
+    expect(errorText({ code: 'tooLarge', elements: 70000 })).toBe(
+      'This document’s structure is unusually large. Opening it could leave the application unresponsive or out of memory.',
+    );
   });
 });
 

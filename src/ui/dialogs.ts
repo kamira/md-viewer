@@ -94,7 +94,7 @@ function ask(shell: Shell, name: string, problem: TooComplex): Promise<boolean> 
     const text =
       problem.kind === 'deep'
         ? t('tooDeep', { n: problem.depth.toLocaleString() })
-        : t('tooLarge', { n: problem.elements.toLocaleString() });
+        : t('tooLarge');
     const message = node('p', 'dialog-message', text);
     message.id = 'dialog-message';
     const show = dialogButton('dialog-plain', t('showPlain'), () => answer(true));

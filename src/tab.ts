@@ -130,6 +130,8 @@ export class Tab {
   private request?: Request;
   /** Only the newest request may change the page. */
   private latest = 0;
+  /** The read the question on screen, or waiting for its turn, now answers. */
+  private question?: { request: Request; id: number };
   /** The page on screen changed while another read was on its way. */
   private stale = false;
   /** A read was given up on, which the backend may still have carried out. */
@@ -326,16 +328,25 @@ export class Tab {
     else this.arrived = { payload, request };
   }
 
-  /** The document is too complex to render: its text, or nothing, as the user says. */
+  /**
+   * The document is too complex to render: its text, or nothing, as the user
+   * says. A tab asks one question at a time: a read that fails so while it is
+   * asked (the file saved again meanwhile) is answered by the same question.
+   */
   private async tooComplex(request: Request, problem: TooComplex, id: number): Promise<void> {
     this.request = undefined;
     this.paintButton();
+    const asking = this.question !== undefined;
+    this.question = { request, id };
+    if (asking) return;
     const plain = await this.host.askTooComplex(this, problem);
+    const asked = this.question;
+    this.question = undefined;
     // Another read, or closing the tab, settled it meanwhile.
-    if (this.closed || id !== this.latest || this.request) return;
-    if (plain) void this.load({ ...request, plain: true });
+    if (this.closed || asked.id !== this.latest || this.request) return;
+    if (plain) void this.load({ ...asked.request, plain: true });
     // A new tab that shows nothing goes; a page already shown stays as it was.
-    else if (!this.doc && request.kind === 'open') this.host.failed(this);
+    else if (!this.doc && asked.request.kind === 'open') this.host.failed(this);
   }
 
   private failed(request: Request, error: unknown): void {
