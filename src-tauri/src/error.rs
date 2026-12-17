@@ -22,6 +22,11 @@ pub enum AppError {
     TooDeep {
         depth: usize,
     },
+    /// The document's HTML makes so many elements, mostly copies the parser
+    /// makes, that it is not rendered; the page may show its text.
+    TooLarge {
+        elements: usize,
+    },
     SettingsNotSaved {
         detail: String,
     },
@@ -89,6 +94,10 @@ mod tests {
             (
                 AppError::TooDeep { depth: 600 },
                 json!({ "code": "tooDeep", "depth": 600 }),
+            ),
+            (
+                AppError::TooLarge { elements: 70_000 },
+                json!({ "code": "tooLarge", "elements": 70_000 }),
             ),
             (AppError::Unsupported, json!({ "code": "unsupported" })),
         ];

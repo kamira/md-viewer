@@ -9,6 +9,15 @@
 //! rather than counting tags means that nothing a document can write (code
 //! spans, comments, attribute values, raw text, misnested or foster-parented
 //! tags) is read one way here and another way by the sanitizer.
+//!
+//! It also counts the elements the parser makes. Formatting elements that an
+//! outer end tag closed are opened again, all of them, before the next text:
+//! a few hundred `<b id=…>`s and then `<div>x</div>` again and again make
+//! hundreds of elements per dozen bytes, none of them deeper than the limit.
+//! Each copy carries the attributes of the element it copies, so the bytes of
+//! all attributes are counted as well: one `<b title="…">` with a long title,
+//! reopened again and again, makes few elements but a sanitized page that
+//! grows with the square of the document.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -17,6 +26,8 @@ use std::rc::{Rc, Weak};
 use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{Attribute, ExpandedName, ParseOpts, QualName, local_name, ns, parse_fragment};
+
+use crate::limits::{MAX_NESTING, max_attribute_bytes, max_depths, max_elements};
 
 /// The HTML is fed to the parser in pieces this long, and the depth checked
 /// between them.
@@ -28,15 +39,86 @@ const VOID: [&str; 14] = [
     "track", "wbr",
 ];
 
+/// Why a document's HTML is not given to the sanitizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TooComplex {
+    /// It nests about this deep.
+    Deep { depth: usize },
+    /// It makes at least this many elements, or so many deep down, or copies
+    /// so many attributes, that the sanitizer would take a long time or a lot
+    /// of memory.
+    Large { elements: usize },
+}
+
+/// Where the check stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The deepest an element may be.
+    pub depth: usize,
+    /// The most elements.
+    pub elements: usize,
+    /// The most the depths of all elements may add up to.
+    pub depths: usize,
+    /// The most bytes the attributes of all elements, names and values, may
+    /// add up to.
+    pub attribute_bytes: usize,
+}
+
+impl Limits {
+    /// The application's limits for `html` (see [`crate::limits`]).
+    pub fn for_html(html: &str) -> Self {
+        Limits {
+            depth: MAX_NESTING,
+            elements: max_elements(html.len()),
+            depths: max_depths(html.len()),
+            attribute_bytes: max_attribute_bytes(html.len()),
+        }
+    }
+}
+
+/// What the parse made so far.
+#[derive(Default)]
+struct Counts {
+    deepest: Cell<usize>,
+    elements: Cell<usize>,
+    depths: Cell<usize>,
+    attribute_bytes: Cell<usize>,
+}
+
+impl Counts {
+    /// Past the limits on how much there is: the rest needs no measuring.
+    fn too_many(&self, limits: &Limits) -> bool {
+        self.elements.get() > limits.elements
+            || self.depths.get() > limits.depths
+            || self.attribute_bytes.get() > limits.attribute_bytes
+    }
+}
+
 /// The depth of `html`, once it is found to be deeper than `limit`; `None`
-/// while it is not. The depth given is the larger of where the parse stopped
-/// and a rough count of the tags, which a document deep enough to stop the
-/// parse early is mostly made of.
+/// while it is not. Only the depth is checked.
 pub fn too_deep(html: &str, limit: usize) -> Option<usize> {
-    let deepest = Rc::new(Cell::new(0));
+    let limits = Limits {
+        depth: limit,
+        elements: usize::MAX,
+        depths: usize::MAX,
+        attribute_bytes: usize::MAX,
+    };
+    match check(html, limits) {
+        Some(TooComplex::Deep { depth }) => Some(depth),
+        _ => None,
+    }
+}
+
+/// Whether `html` goes past `limits`. Either way the parse stops soon after:
+/// its work stays within the input's length times the depth limit, and within
+/// the limit on the depths. The depth given for a deep document is the larger
+/// of where the parse stopped and a rough count of the tags, which a document
+/// deep enough to stop the parse early is mostly made of.
+pub fn check(html: &str, limits: Limits) -> Option<TooComplex> {
+    let counts = Rc::new(Counts::default());
     let sink = Shape {
-        limit,
-        deepest: deepest.clone(),
+        limits,
+        counts: counts.clone(),
         nodes: RefCell::default(),
         document: Node::new(None),
     };
@@ -47,6 +129,19 @@ pub fn too_deep(html: &str, limit: usize) -> Option<usize> {
         vec![],
         false,
     );
+    let verdict = |counts: &Counts| {
+        if counts.deepest.get() > limits.depth {
+            Some(TooComplex::Deep {
+                depth: counts.deepest.get(),
+            })
+        } else if counts.too_many(&limits) {
+            Some(TooComplex::Large {
+                elements: counts.elements.get(),
+            })
+        } else {
+            None
+        }
+    };
     let mut rest = html;
     while !rest.is_empty() {
         let mut end = rest.len().min(CHUNK);
@@ -55,12 +150,17 @@ pub fn too_deep(html: &str, limit: usize) -> Option<usize> {
         }
         parser.process(StrTendril::from_slice(&rest[..end]));
         rest = &rest[end..];
-        if deepest.get() > limit {
-            return Some(deepest.get().max(rough_depth(html)));
+        match verdict(&counts) {
+            Some(TooComplex::Deep { depth }) => {
+                let depth = depth.max(rough_depth(html));
+                return Some(TooComplex::Deep { depth });
+            }
+            Some(large) => return Some(large),
+            None => {}
         }
     }
     parser.finish();
-    (deepest.get() > limit).then(|| deepest.get())
+    verdict(&counts)
 }
 
 /// Start tags less end tags, at their most, leaving out empty elements: only
@@ -171,8 +271,9 @@ fn insert_before(sibling: &Handle, child: &Handle) {
 
 /// Builds only the shape of the tree, and notes the deepest element.
 struct Shape {
-    limit: usize,
-    deepest: Rc<Cell<usize>>,
+    limits: Limits,
+    /// Every element made counts, copies the parser makes too.
+    counts: Rc<Counts>,
     /// Owns every node.
     nodes: RefCell<Vec<Handle>>,
     document: Handle,
@@ -188,20 +289,27 @@ impl Shape {
     /// Counts the elements from `node` up, but the fragment's own `html` root,
     /// and no further than one past the limit.
     fn note_depth(&self, node: &Handle) {
+        // Already too many: the answer is known, and the rest of the piece
+        // being parsed should cost as little as it can.
+        if self.counts.too_many(&self.limits) {
+            return;
+        }
         let mut depth = 0;
         let mut at = Some(node.clone());
         while let Some(node) = at {
             if node.name.is_some() {
                 depth += 1;
-                if depth > self.limit + 1 {
+                if depth > self.limits.depth + 1 {
                     break;
                 }
             }
             at = upgrade(&node.parent);
         }
         let depth = depth.saturating_sub(1);
-        if depth > self.deepest.get() {
-            self.deepest.set(depth);
+        let counts = &self.counts;
+        counts.depths.set(counts.depths.get().saturating_add(depth));
+        if depth > counts.deepest.get() {
+            counts.deepest.set(depth);
         }
     }
 
@@ -234,12 +342,17 @@ impl TreeSink for Shape {
         target.name.as_ref().unwrap_or(&NONE).expanded()
     }
 
-    fn create_element(
-        &self,
-        name: QualName,
-        _attrs: Vec<Attribute>,
-        flags: ElementFlags,
-    ) -> Handle {
+    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
+        let counts = &self.counts;
+        counts.elements.set(counts.elements.get() + 1);
+        // A copy the parser makes carries the attributes again.
+        let bytes = attrs.iter().fold(0usize, |sum, attr| {
+            let name = attr.name.prefix.as_ref().map_or(0, |p| p.len() + 1) + attr.name.local.len();
+            sum.saturating_add(name).saturating_add(attr.value.len())
+        });
+        counts
+            .attribute_bytes
+            .set(counts.attribute_bytes.get().saturating_add(bytes));
         let node = self.node(Some(name));
         node.integration_point
             .set(flags.mathml_annotation_xml_integration_point);
@@ -324,7 +437,6 @@ impl TreeSink for Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::limits::MAX_NESTING;
     use std::time::{Duration, Instant};
 
     fn depth(html: &str) -> usize {
@@ -416,6 +528,134 @@ mod tests {
             // A debug build; the sanitizer took minutes on these.
             assert!(took < Duration::from_secs(3), "{unit}: {took:?}");
         }
+    }
+
+    /// `k` formatting elements, closed by their `</div>`, then `n` blocks of
+    /// text before each of which the parser opens all `k` again.
+    fn reopened(k: usize, n: usize) -> String {
+        let mut html = String::from("<div>");
+        for i in 0..k {
+            html += &format!("<b id={i}>");
+        }
+        html + "</div>" + &"<div>x</div>".repeat(n)
+    }
+
+    #[test]
+    fn formatting_elements_opened_again_and_again_are_too_many() {
+        let html = reopened(490, 4_000);
+        let start = Instant::now();
+        let found = check(&html, Limits::for_html(&html));
+        let took = start.elapsed();
+        assert!(
+            matches!(found, Some(TooComplex::Large { elements }) if elements > html.len()),
+            "{found:?}"
+        );
+        // Not deep: the depth check alone let it through.
+        assert_eq!(too_deep(&html, MAX_NESTING), None);
+        // A debug build; it took ten seconds before it stopped early.
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn a_megabyte_opened_again_and_again_is_found_quickly() {
+        let html = reopened(490, 1024 * 1024 / 12);
+        let start = Instant::now();
+        let found = check(&html, Limits::for_html(&html));
+        let took = start.elapsed();
+        assert!(matches!(found, Some(TooComplex::Large { .. })), "{found:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+
+    // A few formatting elements left open, as people do, are fine.
+    #[test]
+    fn a_few_formatting_elements_opened_again_are_not_too_many() {
+        let html = reopened(5, 20_000);
+        assert_eq!(check(&html, Limits::for_html(&html)), None);
+    }
+
+    // What the parser adds itself stays below one element per byte.
+    #[test]
+    fn elements_the_parser_adds_are_not_too_many() {
+        for unit in [
+            "<td>",
+            "</p>",
+            "</br>",
+            "<li>",
+            "<table><tr>",
+            "<table><col>",
+            "<p>a",
+            "<b><p>x</b>",
+            "<a href=#>x",
+            "<table><b>x",
+        ] {
+            let html = unit.repeat(20_000);
+            let found = check(&html, Limits::for_html(&html));
+            assert!(
+                !matches!(found, Some(TooComplex::Large { .. })),
+                "{unit}: {found:?}"
+            );
+        }
+    }
+
+    /// One `<b>` with an attribute `len` bytes long, closed by its `</div>`,
+    /// then `n` blocks of text before each of which the parser opens it again.
+    fn reopened_with(attribute: &str, len: usize, n: usize) -> String {
+        format!("<div><b {attribute}=\"{}\"></div>", "A".repeat(len)) + &"<div>x</div>".repeat(n)
+    }
+
+    #[test]
+    fn an_attribute_copied_again_and_again_is_too_much() {
+        for (attribute, len, n) in [
+            ("title", 50 * 1024, 4_166),
+            ("class", 10 * 1024, 2_000),
+            ("id", 1024, 1_000),
+            ("lang", 1024, 1_000),
+        ] {
+            let html = reopened_with(attribute, len, n);
+            let start = Instant::now();
+            let found = check(&html, Limits::for_html(&html));
+            let took = start.elapsed();
+            // 1 KB once a thousand times is a megabyte, below the allowance.
+            if len * n <= html.len() + max_attribute_bytes(0) {
+                assert_eq!(found, None, "{attribute} {len}×{n}");
+                continue;
+            }
+            assert!(
+                matches!(found, Some(TooComplex::Large { .. })),
+                "{attribute}: {found:?}"
+            );
+            // A debug build; the sanitizer made 208 MB of the first in 2.8 s.
+            assert!(took < Duration::from_secs(2), "{attribute}: {took:?}");
+        }
+        // Several reopened, each with a shorter attribute, add up all the same.
+        let mut html = String::from("<div>");
+        for i in 0..8 {
+            html += &format!("<b title=\"{i}{}\">", "A".repeat(4 * 1024));
+        }
+        html += &("</div>".to_string() + &"<div>x</div>".repeat(2_000));
+        assert!(matches!(
+            check(&html, Limits::for_html(&html)),
+            Some(TooComplex::Large { .. })
+        ));
+    }
+
+    // Long attributes the document writes itself, however many, are fine.
+    #[test]
+    fn long_attributes_written_out_are_not_too_much() {
+        let unit = format!(
+            "<p><a href=\"#{}\" title=\"{}\">x</a></p>",
+            "h".repeat(2000),
+            "t".repeat(2000)
+        );
+        let html = unit.repeat(500);
+        assert_eq!(check(&html, Limits::for_html(&html)), None);
+        // A table where every cell has a class and a style-like attribute.
+        let row = format!(
+            "<tr>{}</tr>",
+            "<td class=\"num right\" title=\"value\">1</td>".repeat(30)
+        );
+        let html = format!("<table><tbody>{}</tbody></table>", row.repeat(5_000));
+        assert_eq!(check(&html, Limits::for_html(&html)), None);
     }
 
     #[test]

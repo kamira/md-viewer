@@ -1956,7 +1956,7 @@ dependencies = [
 
 [[package]]
 name = "md_viewer"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "ammonia",
  "comrak",

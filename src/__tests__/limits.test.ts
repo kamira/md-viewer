@@ -116,6 +116,26 @@ describe('large diagrams', () => {
     expect(drawn).toHaveLength(2);
   });
 
+  // Raw HTML can write a box that never waited, so was never measured: in a
+  // new theme, or for paper, it must not be drawn either.
+  it('does not draw a box the document wrote as already drawn, failed or skipped', async () => {
+    const { fake, drawn } = fakes();
+    const fake_ = (state: string, source: string) =>
+      `<div class="diagram" data-lang="vega" data-state="${state}"><pre class="diagram-src">${source}</pre></div>`;
+    const root = page(
+      fake_('done', 'b'.repeat(LIMIT * 2)),
+      fake_('error', 'c'.repeat(LIMIT * 2)),
+      fake_('skipped', 'd'.repeat(LIMIT * 2)),
+      fake_('done', 'small'),
+      box('mermaid', 'mine'),
+    );
+    await renderFrontendDiagrams(root, 'light', fake, LIMIT);
+    expect(drawn).toEqual(['mine']);
+    await redrawFrontendDiagrams(root, 'dark', fake);
+    await redrawFrontendDiagrams(root, 'light', fake);
+    expect(drawn).toEqual(['mine', 'mine', 'mine']);
+  });
+
   it('a backend one waits for its result once asked', async () => {
     const { fake } = fakes();
     const root = page(box('d2', 'big', ` data-id="dg-0" data-large="${LIMIT + 1}"`));
@@ -245,6 +265,19 @@ describe('words for the limits', () => {
     );
     expect(t('showPlain')).toBe('Show as plain text');
     expect(errorText({ code: 'outdated' })).toBe('The document on screen changed');
+  });
+
+  it('the too-large message, in both languages', () => {
+    // No count: a document can be too large with few elements and long attributes.
+    expect(t('tooLarge')).toBe('此文件的結構異常龐大，開啟可能讓程式長時間沒有回應或用光記憶體。');
+    expect(errorText({ code: 'tooLarge', elements: 70000 })).toBe('此文件的結構異常龐大，開啟可能讓程式長時間沒有回應或用光記憶體。');
+    setLanguage('en');
+    expect(t('tooLarge')).toBe(
+      'This document’s structure is unusually large. Opening it could leave the application unresponsive or out of memory.',
+    );
+    expect(errorText({ code: 'tooLarge', elements: 70000 })).toBe(
+      'This document’s structure is unusually large. Opening it could leave the application unresponsive or out of memory.',
+    );
   });
 });
 

@@ -21,7 +21,9 @@ use crate::files::{self, Action};
 use crate::images::{self, BlockedImage, Image, Load as ImageLoad};
 use crate::limits::MAX_DIAGRAM_BYTES;
 use crate::pdf;
-use crate::render::{DiagramJob, DiagramKind, RenderCtx, TocEntry, TooDeep, render, render_plain};
+use crate::render::{
+    DiagramJob, DiagramKind, RenderCtx, TocEntry, TooComplex, render, render_plain,
+};
 use crate::settings::{self, Language, Settings, Theme};
 use crate::watch::{self, WatchHandle};
 
@@ -589,7 +591,10 @@ pub async fn open_document(
         let rendered = if plain {
             render_plain(&text)
         } else {
-            render(&text, &ctx).map_err(|TooDeep { depth }| AppError::TooDeep { depth })?
+            render(&text, &ctx).map_err(|too| match too {
+                TooComplex::Deep { depth } => AppError::TooDeep { depth },
+                TooComplex::Large { elements } => AppError::TooLarge { elements },
+            })?
         };
         Ok::<_, AppError>((rendered, word_count(&text)))
     })

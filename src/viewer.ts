@@ -17,7 +17,7 @@ import {
 import { classifyHref } from './nav';
 import type { PrintedTab } from './print';
 import { statusText, Tab, type TabHost } from './tab';
-import { askTooDeep, PROJECT_URL, showAbout, showShortcuts } from './ui/dialogs';
+import { askTooComplex, PROJECT_URL, showAbout, showShortcuts } from './ui/dialogs';
 import { MenuBar, type MenuItem, type MenuSpec } from './ui/menu';
 import { pathLabel } from './ui/pathLabel';
 import { labelShell, resizableToc, setTocWidth, showEmpty, showToast, type Shell } from './ui/shell';
@@ -134,7 +134,7 @@ export class Viewer {
       now: () => this.host.now(),
       toast: (message) => this.toast(message),
       failed: (tab) => this.close(tab),
-      askTooDeep: (tab, depth) => askTooDeep(this.shell, tab.title, depth),
+      askTooComplex: (tab, problem) => askTooComplex(this.shell, tab.title, problem, () => this.tabs.includes(tab)),
     };
     this.menu = new MenuBar(shell.menuBar, () => this.menus(), t('menuBar'));
     onLanguageChange(() => this.relabel());

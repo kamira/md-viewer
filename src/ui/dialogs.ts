@@ -59,11 +59,31 @@ export function showDialog(shell: Shell, title: string, body: Node[]): HTMLDialo
   return dialog;
 }
 
+/** Why the backend did not render a document. */
+export type TooComplex = { kind: 'deep'; depth: number } | { kind: 'large'; elements: number };
+
+/** Each window's last question asked or waiting: the next one waits for its answer. */
+const asking = new WeakMap<Shell, Promise<unknown>>();
+
 /**
- * Asks what to do with `name`, a document that nests `depth` deep: true to
- * show its text as it is, false (also Esc, or another dialog) to leave it.
+ * Asks what to do with `name`, a document too complex to render: true to show
+ * its text as it is, false (also Esc, or another dialog) to leave it. Several
+ * such questions are asked one after another, each once the one before it is
+ * answered; one no longer `wanted` by then is not asked, and is false.
  */
-export function askTooDeep(shell: Shell, name: string, depth: number): Promise<boolean> {
+export function askTooComplex(
+  shell: Shell,
+  name: string,
+  problem: TooComplex,
+  wanted: () => boolean = () => true,
+): Promise<boolean> {
+  const before = asking.get(shell) ?? Promise.resolve();
+  const answer = before.then(() => (wanted() ? ask(shell, name, problem) : false));
+  asking.set(shell, answer);
+  return answer;
+}
+
+function ask(shell: Shell, name: string, problem: TooComplex): Promise<boolean> {
   return new Promise((resolve) => {
     let plain = false;
     let dialog: HTMLDialogElement | undefined;
@@ -71,7 +91,11 @@ export function askTooDeep(shell: Shell, name: string, depth: number): Promise<b
       plain = value;
       if (dialog) closeDialog(dialog);
     };
-    const message = node('p', 'dialog-message', t('tooDeep', { n: depth.toLocaleString() }));
+    const text =
+      problem.kind === 'deep'
+        ? t('tooDeep', { n: problem.depth.toLocaleString() })
+        : t('tooLarge');
+    const message = node('p', 'dialog-message', text);
     message.id = 'dialog-message';
     const show = dialogButton('dialog-plain', t('showPlain'), () => answer(true));
     // The safer answer has the focus.

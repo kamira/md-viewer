@@ -13,8 +13,9 @@ use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
 
 use crate::images::{BlockedImage, Image, Images};
-use crate::limits::{MAX_DIAGRAM_BYTES, MAX_NESTING};
-use crate::nesting;
+use crate::limits::MAX_DIAGRAM_BYTES;
+pub use crate::nesting::TooComplex;
+use crate::nesting::{self, Limits};
 use crate::sanitize::sanitize_html_resolving;
 
 /// Fence languages the frontend draws. `math` is left to comrak.
@@ -84,15 +85,9 @@ impl Rendered {
     }
 }
 
-/// The document's HTML nests deeper than [`MAX_NESTING`]: about this deep.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TooDeep {
-    pub depth: usize,
-}
-
-/// The document as a page, unless it nests too deeply to sanitize in
-/// reasonable time.
-pub fn render(markdown: &str, ctx: &RenderCtx) -> Result<Rendered, TooDeep> {
+/// The document as a page, unless its HTML nests too deeply or makes too many
+/// elements to sanitize in reasonable time (see [`crate::limits`]).
+pub fn render(markdown: &str, ctx: &RenderCtx) -> Result<Rendered, TooComplex> {
     let options = options();
     let arena = Arena::new();
     let root = parse_document(&arena, markdown, &options);
@@ -142,8 +137,8 @@ pub fn render(markdown: &str, ctx: &RenderCtx) -> Result<Rendered, TooDeep> {
     let mut html = String::new();
     // Formatting into a String cannot fail.
     let _ = format_html(root, &options, &mut html);
-    if let Some(depth) = nesting::too_deep(&html, MAX_NESTING) {
-        return Err(TooDeep { depth });
+    if let Some(too_complex) = nesting::check(&html, Limits::for_html(&html)) {
+        return Err(too_complex);
     }
 
     // Raw HTML `<img>` tags are found while sanitizing, by the parser that
@@ -612,7 +607,10 @@ mod tests {
             "*".repeat(deep * 2) + "x" + &"*".repeat(deep * 2),
         ] {
             let result = super::render(&markdown, &ctx());
-            let depth = result.err().map(|e| e.depth);
+            let depth = match result {
+                Err(TooComplex::Deep { depth }) => Some(depth),
+                _ => None,
+            };
             assert!(depth.is_some_and(|d| d > MAX_NESTING), "{markdown:.40}");
         }
         // The limit itself is fine.
@@ -641,6 +639,78 @@ mod tests {
             // A debug build; the sanitizer took minutes on these.
             assert!(took < std::time::Duration::from_secs(5), "{unit}: {took:?}");
         }
+    }
+
+    // Formatting elements closed by an outer end tag are opened again before
+    // every text after it: a few kilobytes made the sanitizer tens of megabytes.
+    #[test]
+    fn formatting_elements_opened_again_and_again_are_not_rendered() {
+        let mut markdown = String::from("<div>");
+        for i in 0..490 {
+            markdown += &format!("<b id={i}>");
+        }
+        markdown += "</div>";
+        markdown += &"<div>x</div>".repeat(4_000);
+        let start = std::time::Instant::now();
+        let result = super::render(&(markdown + "\n"), &ctx());
+        let took = start.elapsed();
+        assert!(
+            matches!(result, Err(TooComplex::Large { .. })),
+            "{:?}",
+            result.err()
+        );
+        // A debug build; it took 18 seconds to render.
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    }
+
+    // One formatting element with a long attribute, opened again before every
+    // text: 100 KB made 208 MB of sanitized HTML.
+    #[test]
+    fn an_attribute_copied_again_and_again_is_not_rendered() {
+        let markdown = format!("<div><b title=\"{}\"></div>", "A".repeat(50 * 1024))
+            + &"<div>x</div>".repeat(4_166)
+            + "\n";
+        let start = std::time::Instant::now();
+        let result = super::render(&markdown, &ctx());
+        let took = start.elapsed();
+        assert!(
+            matches!(result, Err(TooComplex::Large { .. })),
+            "{:?}",
+            result.err()
+        );
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    }
+
+    // A long document of tables and links, attributes and all, is rendered.
+    #[test]
+    fn a_large_document_of_tables_and_links_is_rendered() {
+        let table = format!(
+            "| {} |\n|{}\n{}\n",
+            vec!["head"; 30].join(" | "),
+            "---|".repeat(30),
+            format!(
+                "| {} |\n",
+                vec!["[cell](https://example.com/a/long/path \"title\")"; 30].join(" | ")
+            )
+            .repeat(200),
+        );
+        let markdown = format!("# Data\n\n{table}\n").repeat(10);
+        assert!(markdown.len() > 1024 * 1024);
+        assert!(super::render(&markdown, &ctx()).is_ok());
+    }
+
+    // A document that nests deep, but no deeper than the limit, with plenty of
+    // ordinary content down there, is still rendered.
+    #[test]
+    fn deep_ordinary_content_is_rendered() {
+        let paragraphs = "Some words, *emphasis* and a [link](x).\n\n".repeat(5_000);
+        let quoted: String = paragraphs
+            .lines()
+            .map(|line| "> ".repeat(100) + line + "\n")
+            .collect();
+        assert!(super::render(&quoted, &ctx()).is_ok());
+        let list = "<ul><li>".repeat(150) + &"<p>a <b>b</b> c</p>\n".repeat(5_000);
+        assert!(super::render(&list, &ctx()).is_ok());
     }
 
     #[test]
