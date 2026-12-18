@@ -786,12 +786,14 @@ mod tests {
             r.html
         };
         // Each `&` costs the parser some microseconds in a debug build, which
-        // is linear but slow: 10 MB of it is left to serialize.rs's tests.
+        // is linear but slow (1 MB took 7 s here, 21 s on a CI runner): 10 MB
+        // of it is left to serialize.rs's tests. The old serializer took about
+        // 90 s on 256 KB of it.
         let cases = [
             ("©", "©", 10_000_000),
             ("°", "°", 10_000_000),
-            ("&", "&amp;", 1_000_000),
-            ("& ", "&amp; ", 1_000_000),
+            ("&", "&amp;", 256 * 1024),
+            ("& ", "&amp; ", 256 * 1024),
         ];
         for (unit, escaped, size) in cases {
             let count = size / unit.len();
