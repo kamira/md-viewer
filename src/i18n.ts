@@ -85,6 +85,8 @@ const zhTW = {
   showPlain: '以純文字顯示',
   imageTooLarge: '圖片太大（{size}），未載入',
   imageTotalTooLarge: '文件的圖片總量太大，這張圖片（{size}）未載入',
+  imageTooManyPixels: '圖片太大（{width} × {height} 像素），未載入',
+  imageTotalTooManyPixels: '文件的圖片解碼後總量太大，這張圖片（{width} × {height} 像素）未載入',
   imageLoadAnyway: '仍要載入',
 
   // What the backend reports, by code.
@@ -237,6 +239,9 @@ const en: Catalog = {
   showPlain: 'Show as plain text',
   imageTooLarge: 'Image too large ({size}); not loaded',
   imageTotalTooLarge: 'The document’s images are too large in total; this one ({size}) was not loaded',
+  imageTooManyPixels: 'Image too large ({width} × {height} pixels); not loaded',
+  imageTotalTooManyPixels:
+    'The document’s images are too large in total once decoded; this one ({width} × {height} pixels) was not loaded',
   imageLoadAnyway: 'Load anyway',
 
   errNoDocument: 'No document is open',

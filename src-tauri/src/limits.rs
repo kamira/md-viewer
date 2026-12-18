@@ -55,6 +55,19 @@ pub const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
 /// reference counts, the same file again too, since each is read on its own.
 pub const MAX_IMAGES_TOTAL_BYTES: u64 = 300 * 1024 * 1024;
 
+/// The most pixels an image may have to load without the user asking. The
+/// file size says little of what the webview decodes: a few megabytes of PNG,
+/// GIF, WebP or JPEG can stand for tens of thousands of pixels each way, which
+/// the webview decodes at four bytes a pixel. 100 million pixels (10,000 ×
+/// 10,000, about 400 MB decoded) is well beyond any photo or screenshot.
+pub const MAX_IMAGE_PIXELS: u64 = 100_000_000;
+
+/// The most pixels the images of one document load in all without the user
+/// asking: about 2 GB decoded. Each reference counts, as for
+/// [`MAX_IMAGES_TOTAL_BYTES`]. An image whose size the header does not give
+/// (SVG, or a format not recognised) counts no pixels.
+pub const MAX_IMAGES_TOTAL_PIXELS: u64 = 500_000_000;
+
 /// The largest diagram source drawn without the user asking for it. Drawing
 /// takes time that grows with the source, and the frontend's drawings hold
 /// up the whole window meanwhile.

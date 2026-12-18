@@ -198,6 +198,31 @@ describe('held-back images', () => {
     expect(content.querySelector('.image-held-text')!.textContent).toBe('文件的圖片總量太大，這張圖片（2 KB）未載入');
   });
 
+  it('says the pixels when it is the decoded size that is too large', () => {
+    const content = template(`<img src="${URL0}"><img src="${URL1}">`);
+    const dimensions = { width: 30000, height: 20000 };
+    holdBackImages(
+      content,
+      [
+        { index: 0, bytes: 3 * 1024 ** 2, dimensions, reason: 'tooManyPixels' },
+        { index: 1, bytes: 2048, dimensions: { width: 9000, height: 9000 }, reason: 'totalTooManyPixels' },
+      ],
+      async () => true,
+    );
+    const texts = [...content.querySelectorAll('.image-held-text')].map((text) => text.textContent);
+    expect(texts).toEqual([
+      '圖片太大（30,000 × 20,000 像素），未載入',
+      '文件的圖片解碼後總量太大，這張圖片（9,000 × 9,000 像素）未載入',
+    ]);
+    const root = page('');
+    root.append(content);
+    setLanguage('en');
+    relabelImages(root);
+    expect(root.querySelector('.image-held-text')!.textContent).toBe(
+      'Image too large (30,000 × 20,000 pixels); not loaded',
+    );
+  });
+
   it('loads the image once the backend agrees, and not before', async () => {
     const root = page('');
     const content = template(`<img src="${URL0}" alt="big" width="40">`);

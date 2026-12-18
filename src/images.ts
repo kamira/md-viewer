@@ -8,7 +8,10 @@ export interface BlockedImage {
   /** The image's place in the document's list: the last part of its URL. */
   index: number;
   bytes: number;
-  reason: 'tooLarge' | 'totalTooLarge';
+  /** As the image's header gives them; absent when it gives none (SVG). */
+  dimensions?: { width: number; height: number } | null;
+  /** Too many bytes, or too many pixels to decode, alone or with the document's other images. */
+  reason: 'tooLarge' | 'totalTooLarge' | 'tooManyPixels' | 'totalTooManyPixels';
 }
 
 /**
@@ -26,8 +29,15 @@ const held = new WeakMap<HTMLElement, BlockedImage>();
 let ids = 0;
 
 function noteText(image: BlockedImage): string {
+  const { reason, dimensions } = image;
+  if ((reason === 'tooManyPixels' || reason === 'totalTooManyPixels') && dimensions) {
+    const width = dimensions.width.toLocaleString();
+    const height = dimensions.height.toLocaleString();
+    return t(reason === 'totalTooManyPixels' ? 'imageTotalTooManyPixels' : 'imageTooManyPixels', { width, height });
+  }
   const size = sizeText(image.bytes);
-  return t(image.reason === 'totalTooLarge' ? 'imageTotalTooLarge' : 'imageTooLarge', { size });
+  const total = reason === 'totalTooLarge' || reason === 'totalTooManyPixels';
+  return t(total ? 'imageTotalTooLarge' : 'imageTooLarge', { size });
 }
 
 /**
