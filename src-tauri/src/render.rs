@@ -765,9 +765,138 @@ mod tests {
             [0, 2].map(|index| BlockedImage {
                 index,
                 bytes: MAX_IMAGE_BYTES + 1,
+                dimensions: None,
                 reason: Blocked::TooLarge
             })
         );
+    }
+
+    /// html5ever's serializer took the square of the length on a long text
+    /// with many characters to escape: 1 MB of `&` took seconds (optimized),
+    /// 10 MB minutes. Generous limits: a debug build on a shared CI runner.
+    #[test]
+    fn long_texts_full_of_escapes_render_in_linear_time() {
+        use std::time::{Duration, Instant};
+        let ctx = ctx();
+        let timed = |what: &str, markdown: &str| {
+            let start = Instant::now();
+            let r = render(markdown, &ctx);
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(20), "{what}: {took:?}");
+            r.html
+        };
+        // Each `&` costs the parser some microseconds in a debug build, which
+        // is linear but slow (1 MB took 7 s here, 21 s on a CI runner): 10 MB
+        // of it is left to serialize.rs's tests. The old serializer took about
+        // 90 s on 256 KB of it.
+        let cases = [
+            ("©", "©", 10_000_000),
+            ("°", "°", 10_000_000),
+            ("&", "&amp;", 256 * 1024),
+            ("& ", "&amp; ", 256 * 1024),
+        ];
+        for (unit, escaped, size) in cases {
+            let count = size / unit.len();
+            let text = unit.repeat(count);
+            for (shape, markdown) in [
+                ("paragraph", text.clone()),
+                ("code block", format!("```\n{text}\n```\n")),
+            ] {
+                let html = timed(&format!("{unit:?} {shape} × {count}"), &markdown);
+                // The paragraph loses its last space.
+                let found = html.matches(escaped.trim_end()).count();
+                assert_eq!(found, count, "{unit:?} {shape}");
+            }
+        }
+        // An attribute value of raw HTML: 209 s for 2 MB in a debug build.
+        let markdown = format!("<p title=\"{}\">x</p>\n", "&".repeat(2_000_000));
+        let html = timed("attribute", &markdown);
+        assert!(html.contains(&format!("<p title=\"{}\">x</p>", "&amp;".repeat(2_000_000))));
+    }
+
+    /// A PNG of the given dimensions: a valid header and nothing else, which is
+    /// all that is read.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend(width.to_be_bytes());
+        png.extend(height.to_be_bytes());
+        png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        png
+    }
+
+    #[test]
+    fn images_too_many_pixels_are_held_back_in_markdown_and_raw_html() {
+        use crate::images::{Blocked, BlockedImage, Dimensions, Load};
+        let dir = tempfile::tempdir().unwrap();
+        // 33 bytes that a webview would decode to 3.6 GB.
+        fs::write(dir.path().join("bomb.png"), png(30_000, 30_000)).unwrap();
+        fs::write(dir.path().join("photo.png"), png(4_000, 3_000)).unwrap();
+        let r = render(
+            "![](bomb.png) ![](photo.png)\n\n<img src=\"bomb.png\" alt=\"b\">\n",
+            &ctx_in(dir.path()),
+        );
+        let loads: Vec<Load> = r.images.iter().map(|i| i.load).collect();
+        let held = Load::Blocked(Blocked::TooManyPixels);
+        assert_eq!(loads, [held, Load::Yes, held]);
+        let dimensions = Some(Dimensions {
+            width: 30_000,
+            height: 30_000,
+        });
+        assert_eq!(
+            r.blocked_images(),
+            [0, 2].map(|index| BlockedImage {
+                index,
+                bytes: 33,
+                dimensions,
+                reason: Blocked::TooManyPixels
+            })
+        );
+        let json = serde_json::to_string(&r.blocked_images()[0]).unwrap();
+        assert_eq!(
+            json,
+            r#"{"index":0,"bytes":33,"dimensions":{"width":30000,"height":30000},"reason":"tooManyPixels"}"#
+        );
+    }
+
+    /// Images whose size could not be read are held back; one file named a
+    /// hundred times is read once, and only its start.
+    #[test]
+    fn a_hundred_references_to_a_slow_jpeg_render_quickly() {
+        use crate::images::{Blocked, Load};
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let mut jpeg = b"\xff\xd8".to_vec();
+        jpeg.extend(b"\xff\xe0\0\x02".repeat(10 * 1024 * 1024));
+        fs::write(dir.path().join("x.jpg"), &jpeg).unwrap();
+        let markdown = "![](x.jpg)\n".repeat(50) + &"<img src=\"x.jpg\">\n".repeat(50);
+        let start = Instant::now();
+        let r = render(&markdown, &ctx_in(dir.path()));
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert_eq!(r.images.len(), 100);
+        let held = Load::Blocked(Blocked::UnknownSize);
+        assert!(r.images.iter().all(|image| image.load == held));
+    }
+
+    #[test]
+    fn pixels_of_repeated_references_count_towards_the_total() {
+        use crate::images::{Blocked, Load};
+        use crate::limits::MAX_IMAGES_TOTAL_PIXELS;
+        let dir = tempfile::tempdir().unwrap();
+        // 90 million pixels: each alone is within the limit.
+        fs::write(dir.path().join("z.png"), png(10_000, 9_000)).unwrap();
+        let markdown = "![](z.png)\n".repeat(4) + &"<img src=\"z.png\">\n".repeat(4);
+        let r = render(&markdown, &ctx_in(dir.path()));
+        let fits = (MAX_IMAGES_TOTAL_PIXELS / 90_000_000) as usize;
+        assert_eq!(fits, 5);
+        for (i, image) in r.images.iter().enumerate() {
+            let expected = if i < fits {
+                Load::Yes
+            } else {
+                Load::Blocked(Blocked::TotalTooManyPixels)
+            };
+            assert_eq!(image.load, expected, "image {i}");
+        }
     }
 
     #[test]

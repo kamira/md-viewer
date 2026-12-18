@@ -989,6 +989,7 @@ mod tests {
             images: vec![Image {
                 path: image.into(),
                 bytes: 1,
+                dimensions: None,
                 load: ImageLoad::Yes,
             }],
             released: HashSet::new(),

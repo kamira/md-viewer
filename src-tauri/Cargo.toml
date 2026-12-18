@@ -1,6 +1,6 @@
 [package]
 name = "md_viewer"
-version = "0.2.3"
+version = "0.2.4"
 description = "Read-only Markdown viewer"
 license = "MIT"
 authors = ["md-viewer contributors"]
@@ -44,7 +44,14 @@ mime_guess = "2"
 # Image URL tokens. Already in the build through Tauri.
 getrandom = "0.3"
 tokio = { version = "1", features = ["sync", "time"] }
+# AVIF's dimensions from its header, for the decoded-size limit; the other
+# formats are read by image_header.rs.
+imagesize = { version = "0.15", default-features = false, features = ["heif"] }
 
+
+[lints.rust]
+# Set in .cargo/config.toml; see src/serialize.rs.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ammonia_unstable)"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

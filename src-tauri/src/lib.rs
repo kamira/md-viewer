@@ -3,12 +3,14 @@ pub mod diagrams;
 pub mod document;
 pub mod error;
 pub mod files;
+pub mod image_header;
 pub mod images;
 pub mod limits;
 pub mod nesting;
 pub mod pdf;
 pub mod render;
 pub mod sanitize;
+pub mod serialize;
 pub mod settings;
 pub mod watch;
 
