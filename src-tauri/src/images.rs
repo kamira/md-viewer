@@ -6,8 +6,10 @@
 //! An image too large, or one past what the document may load in all, is
 //! listed but not loaded until the user asks for it (see [`crate::limits`]).
 //! Large is counted twice: the file's bytes, and the pixels its header gives,
-//! which is what the webview decodes. Only the header is read here.
+//! which is what the webview decodes. Only the start of the file is read for
+//! the header (see [`crate::image_header`]).
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -15,6 +17,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tauri::http::{HeaderValue, Response, StatusCode, header};
 
+pub use crate::image_header::Dimensions;
+use crate::image_header::{self, HEADER_BYTES, Header};
 use crate::limits::{
     MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_IMAGES_TOTAL_BYTES, MAX_IMAGES_TOTAL_PIXELS,
 };
@@ -31,39 +35,18 @@ pub enum Blocked {
     TooManyPixels,
     /// It would take the document's images past [`MAX_IMAGES_TOTAL_PIXELS`].
     TotalTooManyPixels,
+    /// It is an image the webview decodes, but its size could not be read
+    /// from its first [`HEADER_BYTES`]: it might be of any size.
+    UnknownSize,
 }
 
-/// An image's width and height in pixels, as its header gives them.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Dimensions {
-    pub width: u64,
-    pub height: u64,
-}
-
-impl Dimensions {
-    pub fn pixels(self) -> u64 {
-        self.width.saturating_mul(self.height)
-    }
-}
-
-/// The dimensions in the header of the image `data` starts with, if it is a
-/// format the webview shows and the header can be read. Nothing is decoded.
-pub fn dimensions_of(data: &[u8]) -> Option<Dimensions> {
-    imagesize::blob_size(data).ok().map(Dimensions::from)
-}
-
-/// As [`dimensions_of`], for a file: only the start of it is read (a JPEG's
-/// header may come after other segments, which are skipped over).
-pub fn dimensions(path: &Path) -> Option<Dimensions> {
-    imagesize::size(path).ok().map(Dimensions::from)
-}
-
-impl From<imagesize::ImageSize> for Dimensions {
-    fn from(size: imagesize::ImageSize) -> Self {
-        Dimensions {
-            width: size.width as u64,
-            height: size.height as u64,
-        }
+/// The header of the file at `path`, from its first [`HEADER_BYTES`]. A
+/// file that cannot be read is no image at all to the webview either.
+pub fn header(path: &Path) -> Header {
+    let mut start = Vec::new();
+    match File::open(path).and_then(|file| file.take(HEADER_BYTES as u64).read_to_end(&mut start)) {
+        Ok(_) => image_header::read(&start),
+        Err(_) => Header::NotRaster,
     }
 }
 
@@ -120,6 +103,9 @@ pub struct Images {
     list: Vec<Image>,
     total: u64,
     total_pixels: u64,
+    /// Each file's header is read once per render, however often it is
+    /// referred to.
+    headers: HashMap<(PathBuf, u64), Header>,
 }
 
 impl Images {
@@ -128,23 +114,28 @@ impl Images {
     /// file again too: each is read and decoded on its own.
     pub fn add(&mut self, path: PathBuf, bytes: u64) -> usize {
         // A file past the byte limit waits anyway; its header is not needed.
-        let dimensions = (bytes <= MAX_IMAGE_BYTES)
-            .then(|| dimensions(&path))
-            .flatten();
-        self.add_sized(path, bytes, dimensions)
+        let header = if bytes > MAX_IMAGE_BYTES {
+            Header::NotRaster
+        } else {
+            *self
+                .headers
+                .entry((path.clone(), bytes))
+                .or_insert_with(|| header(&path))
+        };
+        self.add_with_header(path, bytes, header)
     }
 
-    /// As [`Images::add`], with the dimensions already known.
-    pub fn add_sized(
-        &mut self,
-        path: PathBuf,
-        bytes: u64,
-        dimensions: Option<Dimensions>,
-    ) -> usize {
-        // Without dimensions (SVG, a format not recognised) no pixels count.
-        let pixels = dimensions.map_or(0, Dimensions::pixels);
+    /// As [`Images::add`], with the header already read.
+    pub fn add_with_header(&mut self, path: PathBuf, bytes: u64, header: Header) -> usize {
+        // SVG and files the webview does not decode count no pixels.
+        let (dimensions, pixels) = match header {
+            Header::Size(dimensions) => (Some(dimensions), dimensions.pixels()),
+            Header::Unknown | Header::NotRaster => (None, 0),
+        };
         let load = if bytes > MAX_IMAGE_BYTES {
             Load::Blocked(Blocked::TooLarge)
+        } else if header == Header::Unknown {
+            Load::Blocked(Blocked::UnknownSize)
         } else if pixels > MAX_IMAGE_PIXELS {
             Load::Blocked(Blocked::TooManyPixels)
         } else if self.total + bytes > MAX_IMAGES_TOTAL_BYTES {
@@ -220,7 +211,7 @@ pub fn lookup<'a>(allow: &'a [Image], token: &str, uri_path: &str) -> Option<&'a
 }
 
 /// The file, unless it is larger than [`MAX_IMAGE_BYTES`], or its header gives
-/// more than [`MAX_IMAGE_PIXELS`], and `any_size` is off. The size is checked
+/// more than [`MAX_IMAGE_PIXELS`] or no size, and `any_size` is off. The size is checked
 /// before reading, and no more than the limit is read, should the file grow
 /// meanwhile; the pixels are checked again on what was read, should the file
 /// have been replaced since the document was rendered.
@@ -238,8 +229,14 @@ fn read_image(path: &Path, any_size: bool) -> Result<Vec<u8>, StatusCode> {
     if body.len() as u64 > limit {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    if !any_size && dimensions_of(&body).is_some_and(|d| d.pixels() > MAX_IMAGE_PIXELS) {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    if !any_size {
+        match image_header::read(&body) {
+            Header::Size(size) if size.pixels() > MAX_IMAGE_PIXELS => {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            Header::Unknown => return Err(StatusCode::PAYLOAD_TOO_LARGE),
+            _ => {}
+        }
     }
     Ok(body)
 }
@@ -477,52 +474,53 @@ mod tests {
         assert_eq!(response.body().len() as u64, MAX_IMAGE_BYTES + 1);
     }
 
-    /// Headers only, each saying 30,000 × 20,000 pixels (600 million).
-    fn bomb_headers() -> Vec<(&'static str, Vec<u8>)> {
-        let (w, h) = (30_000u32, 20_000u32);
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-        png.extend(w.to_be_bytes());
-        png.extend(h.to_be_bytes());
-        png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    use crate::image_header::tests::{gif_header, jpeg_header, png_header};
 
-        let mut gif = b"GIF89a".to_vec();
-        gif.extend((w as u16).to_le_bytes());
-        gif.extend((h as u16).to_le_bytes());
-        gif.extend([0, 0, 0]);
+    fn size(width: u64, height: u64) -> Header {
+        Header::Size(Dimensions { width, height })
+    }
+
+    /// Headers only, each saying 30,000 × 20,000 pixels (600 million), some
+    /// written the ways a plain header reader misses.
+    fn bomb_headers() -> Vec<(&'static str, Vec<u8>)> {
+        let (w, h) = (30_000u16, 20_000u16);
+        let png = png_header(w.into(), h.into());
+        let gif = gif_header((w, h), (0, 0, w, h));
+        // The logical screen says one pixel; the webview decodes the frame.
+        let small_screen_gif = gif_header((1, 1), (0, 0, w, h));
 
         // Extended WebP: width and height less one, 24 bits each.
         let mut webp = b"RIFF\x1e\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0".to_vec();
-        webp.extend(&(w - 1).to_le_bytes()[..3]);
-        webp.extend(&(h - 1).to_le_bytes()[..3]);
+        webp.extend(&(u32::from(w) - 1).to_le_bytes()[..3]);
+        webp.extend(&(u32::from(h) - 1).to_le_bytes()[..3]);
 
-        // Baseline JPEG: start of image, then a start of frame.
-        let mut jpeg = b"\xff\xd8\xff\xc0\0\x11\x08".to_vec();
-        jpeg.extend((h as u16).to_be_bytes());
-        jpeg.extend((w as u16).to_be_bytes());
-        jpeg.extend([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]);
+        let jpeg = jpeg_header(w, h);
+        // A fill byte before the frame header, which decoders skip.
+        let mut padded_jpeg = jpeg.clone();
+        let sof = padded_jpeg.len() - 21;
+        padded_jpeg.insert(sof, 0xff);
 
-        vec![("png", png), ("gif", gif), ("webp", webp), ("jpeg", jpeg)]
+        // A cursor whose directory says 16 × 16 around a large PNG.
+        let mut cursor = vec![0, 0, 2, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0];
+        cursor.extend((png.len() as u32).to_le_bytes());
+        cursor.extend(22u32.to_le_bytes());
+        cursor.extend(&png);
+
+        vec![
+            ("png", png),
+            ("gif", gif),
+            ("small-screen.gif", small_screen_gif),
+            ("webp", webp),
+            ("jpeg", jpeg),
+            ("padded.jpeg", padded_jpeg),
+            ("cur", cursor),
+        ]
     }
 
     #[test]
     fn dimensions_come_from_the_header_alone() {
-        for (format, header) in bomb_headers() {
-            assert_eq!(
-                dimensions_of(&header),
-                Some(Dimensions {
-                    width: 30_000,
-                    height: 20_000
-                }),
-                "{format}"
-            );
-        }
-        for data in [
-            &b""[..],
-            b"<svg width=\"99999\" height=\"99999\"/>",
-            b"plain text",
-            b"\x89PNG",
-        ] {
-            assert_eq!(dimensions_of(data), None, "{data:?}");
+        for (format, data) in bomb_headers() {
+            assert_eq!(image_header::read(&data), size(30_000, 20_000), "{format}");
         }
     }
 
@@ -530,10 +528,10 @@ mod tests {
     fn images_with_too_many_pixels_are_held_back() {
         let dir = tempdir().unwrap();
         let mut images = Images::default();
-        for (format, header) in bomb_headers() {
+        for (format, data) in bomb_headers() {
             let file = dir.path().join(format!("bomb.{format}"));
-            fs::write(&file, &header).unwrap();
-            let i = images.add(file, header.len() as u64);
+            fs::write(&file, &data).unwrap();
+            let i = images.add(file, data.len() as u64);
             let list = &images.list;
             assert_eq!(
                 list[i].load,
@@ -545,42 +543,109 @@ mod tests {
                 Some(600_000_000)
             );
         }
-        // At the limit is loaded; a file without dimensions counts no pixels.
-        let edge = images.add_sized(
-            "edge.png".into(),
-            1,
-            Some(Dimensions {
-                width: 10_000,
-                height: 10_000,
-            }),
-        );
-        let svg = images.add_sized("a.svg".into(), 1, None);
+        // At the limit is loaded; SVG and other files count no pixels.
+        let edge = images.add_with_header("edge.png".into(), 1, size(10_000, 10_000));
+        let svg = images.add_with_header("a.svg".into(), 1, Header::NotRaster);
         let list = images.into_list();
         assert_eq!(list[edge].load, Load::Yes);
         assert_eq!(list[svg].load, Load::Yes);
     }
 
     #[test]
+    fn an_image_whose_size_cannot_be_read_is_held_back() {
+        let dir = tempdir().unwrap();
+        let mut images = Images::default();
+        let jpeg = jpeg_header(30_000, 20_000);
+        for (name, data) in [
+            // Cut off before its frame header.
+            ("cut.jpg", jpeg[..jpeg.len() - 15].to_vec()),
+            ("cut.png", b"\x89PNG\r\n\x1a\n".to_vec()),
+            ("cut.gif", b"GIF89a\x01\0\x01\0".to_vec()),
+        ] {
+            let file = dir.path().join(name);
+            fs::write(&file, &data).unwrap();
+            let i = images.add(file, data.len() as u64);
+            assert_eq!(
+                images.list[i].load,
+                Load::Blocked(Blocked::UnknownSize),
+                "{name}"
+            );
+            assert_eq!(images.list[i].dimensions, None);
+        }
+        // SVG and text are not raster images: loaded as before.
+        for (name, data) in [
+            ("a.svg", &b"<svg width=\"99999\" height=\"99999\"/>"[..]),
+            ("a.txt", b"text"),
+        ] {
+            let file = dir.path().join(name);
+            fs::write(&file, data).unwrap();
+            let i = images.add(file, data.len() as u64);
+            assert_eq!(images.list[i].load, Load::Yes, "{name}");
+        }
+    }
+
+    /// A JPEG of nothing but tiny segments, with no frame header: a reader
+    /// that seeks segment by segment through a buffered file reads all of it,
+    /// once per reference.
+    fn slow_jpeg(bytes: usize) -> Vec<u8> {
+        let mut jpeg = b"\xff\xd8".to_vec();
+        while jpeg.len() < bytes {
+            jpeg.extend(b"\xff\xe0\0\x02");
+        }
+        jpeg
+    }
+
+    #[test]
+    fn a_file_is_read_once_and_only_its_start() {
+        use std::time::{Duration, Instant};
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("slow.jpg");
+        let bytes = 50 * 1024 * 1024 - 2;
+        fs::write(&file, slow_jpeg(bytes)).unwrap();
+        let start = Instant::now();
+        let mut images = Images::default();
+        for _ in 0..200 {
+            images.add(file.clone(), bytes as u64);
+        }
+        let took = start.elapsed();
+        // A debug build on a shared runner; it took about 9 s a reference.
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert_eq!(images.headers.len(), 1);
+        assert!(
+            images
+                .list
+                .iter()
+                .all(|image| image.load == Load::Blocked(Blocked::UnknownSize))
+        );
+        // Served, its header is read from the start only too.
+        let start = Instant::now();
+        let response = respond(Some(image(&file, Load::Yes)));
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn the_same_path_at_another_size_is_read_again() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.png");
+        fs::write(&file, png_header(10, 10)).unwrap();
+        let mut images = Images::default();
+        images.add(file.clone(), 33);
+        images.add(file.clone(), 33);
+        images.add(file, 34);
+        assert_eq!(images.headers.len(), 2);
+    }
+
+    #[test]
     fn a_held_back_image_does_not_use_up_the_pixel_total() {
         let mut images = Images::default();
-        let huge = Some(Dimensions {
-            width: 100_000,
-            height: 100_000,
-        });
-        images.add_sized("huge.png".into(), 10, huge);
+        images.add_with_header("huge.png".into(), 10, size(100_000, 100_000));
+        images.add_with_header("unknown.jpg".into(), 10, Header::Unknown);
         // 100 million pixels each: five fill the total, and nothing fits after.
-        let at_limit = Some(Dimensions {
-            width: 10_000,
-            height: 10_000,
-        });
         let fits: Vec<usize> = (0..5)
-            .map(|_| images.add_sized("a.png".into(), 10, at_limit))
+            .map(|_| images.add_with_header("a.png".into(), 10, size(10_000, 10_000)))
             .collect();
-        let one = Some(Dimensions {
-            width: 1,
-            height: 1,
-        });
-        let second = images.add_sized("b.png".into(), 10, one);
+        let second = images.add_with_header("b.png".into(), 10, size(1, 1));
         let list = images.into_list();
         for i in fits {
             assert_eq!(list[i].load, Load::Yes);
@@ -594,15 +659,16 @@ mod tests {
     #[test]
     fn a_file_replaced_by_one_with_too_many_pixels_is_read_only_when_the_user_allowed_it() {
         let dir = tempdir().unwrap();
-        for (format, header) in bomb_headers() {
+        let unknown = jpeg_header(1, 1)[..20].to_vec();
+        for (format, data) in bomb_headers().into_iter().chain([("unknown.jpg", unknown)]) {
             let file = dir.path().join(format!("swapped.{format}"));
-            fs::write(&file, &header).unwrap();
+            fs::write(&file, &data).unwrap();
             let response = respond(Some(image(&file, Load::Yes)));
             assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE, "{format}");
             assert!(response.body().is_empty());
             let response = respond(Some(image(&file, Load::UserAllowed)));
             assert_eq!(response.status(), StatusCode::OK, "{format}");
-            assert_eq!(response.body(), &header);
+            assert_eq!(response.body(), &data);
         }
     }
 

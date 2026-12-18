@@ -10,8 +10,11 @@ export interface BlockedImage {
   bytes: number;
   /** As the image's header gives them; absent when it gives none (SVG). */
   dimensions?: { width: number; height: number } | null;
-  /** Too many bytes, or too many pixels to decode, alone or with the document's other images. */
-  reason: 'tooLarge' | 'totalTooLarge' | 'tooManyPixels' | 'totalTooManyPixels';
+  /**
+   * Too many bytes, or too many pixels to decode, alone or with the document's
+   * other images; or an image whose size its header did not give.
+   */
+  reason: 'tooLarge' | 'totalTooLarge' | 'tooManyPixels' | 'totalTooManyPixels' | 'unknownSize';
 }
 
 /**
@@ -30,6 +33,7 @@ let ids = 0;
 
 function noteText(image: BlockedImage): string {
   const { reason, dimensions } = image;
+  if (reason === 'unknownSize') return t('imageUnknownSize');
   if ((reason === 'tooManyPixels' || reason === 'totalTooManyPixels') && dimensions) {
     const width = dimensions.width.toLocaleString();
     const height = dimensions.height.toLocaleString();

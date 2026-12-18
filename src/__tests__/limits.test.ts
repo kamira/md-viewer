@@ -223,6 +223,20 @@ describe('held-back images', () => {
     );
   });
 
+  it('says when the size could not be read', () => {
+    const root = page('');
+    const content = template(`<img src="${URL0}">`);
+    holdBackImages(content, [{ index: 0, bytes: 3 * 1024 ** 2, dimensions: null, reason: 'unknownSize' }], async () => true);
+    root.append(content);
+    expect(root.querySelector('.image-held-text')!.textContent).toBe('無法確認這張圖片的寬高，未載入');
+    expect(root.querySelector('button')!.textContent).toBe('仍要載入');
+    setLanguage('en');
+    relabelImages(root);
+    expect(root.querySelector('.image-held-text')!.textContent).toBe(
+      'Could not tell this image’s width and height; not loaded',
+    );
+  });
+
   it('loads the image once the backend agrees, and not before', async () => {
     const root = page('');
     const content = template(`<img src="${URL0}" alt="big" width="40">`);

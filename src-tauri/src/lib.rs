@@ -3,6 +3,7 @@ pub mod diagrams;
 pub mod document;
 pub mod error;
 pub mod files;
+pub mod image_header;
 pub mod images;
 pub mod limits;
 pub mod nesting;

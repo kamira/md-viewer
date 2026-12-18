@@ -68,6 +68,11 @@ pub const MAX_IMAGE_PIXELS: u64 = 100_000_000;
 /// (SVG, or a format not recognised) counts no pixels.
 pub const MAX_IMAGES_TOTAL_PIXELS: u64 = 500_000_000;
 
+/// How much of an image file is read for its width and height. A JPEG may
+/// put other segments (Exif, colour profiles) before its frame header; an
+/// image whose size is not found within this much is held back.
+pub const IMAGE_HEADER_BYTES: usize = 1024 * 1024;
+
 /// The largest diagram source drawn without the user asking for it. Drawing
 /// takes time that grows with the source, and the frontend's drawings hold
 /// up the whole window meanwhile.

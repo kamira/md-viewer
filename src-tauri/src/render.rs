@@ -856,6 +856,26 @@ mod tests {
         );
     }
 
+    /// Images whose size could not be read are held back; one file named a
+    /// hundred times is read once, and only its start.
+    #[test]
+    fn a_hundred_references_to_a_slow_jpeg_render_quickly() {
+        use crate::images::{Blocked, Load};
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let mut jpeg = b"\xff\xd8".to_vec();
+        jpeg.extend(b"\xff\xe0\0\x02".repeat(10 * 1024 * 1024));
+        fs::write(dir.path().join("x.jpg"), &jpeg).unwrap();
+        let markdown = "![](x.jpg)\n".repeat(50) + &"<img src=\"x.jpg\">\n".repeat(50);
+        let start = Instant::now();
+        let r = render(&markdown, &ctx_in(dir.path()));
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert_eq!(r.images.len(), 100);
+        let held = Load::Blocked(Blocked::UnknownSize);
+        assert!(r.images.iter().all(|image| image.load == held));
+    }
+
     #[test]
     fn pixels_of_repeated_references_count_towards_the_total() {
         use crate::images::{Blocked, Load};
