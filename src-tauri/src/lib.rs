@@ -9,6 +9,7 @@ pub mod nesting;
 pub mod pdf;
 pub mod render;
 pub mod sanitize;
+pub mod serialize;
 pub mod settings;
 pub mod watch;
 

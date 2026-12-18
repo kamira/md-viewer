@@ -770,6 +770,47 @@ mod tests {
         );
     }
 
+    /// html5ever's serializer took the square of the length on a long text
+    /// with many characters to escape: 1 MB of `&` took seconds (optimized),
+    /// 10 MB minutes. Generous limits: a debug build on a shared CI runner.
+    #[test]
+    fn long_texts_full_of_escapes_render_in_linear_time() {
+        use std::time::{Duration, Instant};
+        let ctx = ctx();
+        let timed = |what: &str, markdown: &str| {
+            let start = Instant::now();
+            let r = render(markdown, &ctx);
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(20), "{what}: {took:?}");
+            r.html
+        };
+        // Each `&` costs the parser some microseconds in a debug build, which
+        // is linear but slow: 10 MB of it is left to serialize.rs's tests.
+        let cases = [
+            ("©", "©", 10_000_000),
+            ("°", "°", 10_000_000),
+            ("&", "&amp;", 1_000_000),
+            ("& ", "&amp; ", 1_000_000),
+        ];
+        for (unit, escaped, size) in cases {
+            let count = size / unit.len();
+            let text = unit.repeat(count);
+            for (shape, markdown) in [
+                ("paragraph", text.clone()),
+                ("code block", format!("```\n{text}\n```\n")),
+            ] {
+                let html = timed(&format!("{unit:?} {shape} × {count}"), &markdown);
+                // The paragraph loses its last space.
+                let found = html.matches(escaped.trim_end()).count();
+                assert_eq!(found, count, "{unit:?} {shape}");
+            }
+        }
+        // An attribute value of raw HTML: 209 s for 2 MB in a debug build.
+        let markdown = format!("<p title=\"{}\">x</p>\n", "&".repeat(2_000_000));
+        let html = timed("attribute", &markdown);
+        assert!(html.contains(&format!("<p title=\"{}\">x</p>", "&amp;".repeat(2_000_000))));
+    }
+
     #[test]
     fn repeated_references_count_towards_the_total() {
         use crate::images::{Blocked, Load};

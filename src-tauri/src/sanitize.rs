@@ -9,10 +9,12 @@ use markup5ever::data::NAMED_ENTITIES;
 use quick_xml::events::{BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer, XmlVersion, escape::partial_escape};
 
+use crate::serialize::to_html;
+
 /// Cleans `html`, dropping every `mdimg` URL in it.
 pub fn sanitize_html(html: &str) -> String {
     static CLEANER: LazyLock<Builder<'static>> = LazyLock::new(|| cleaner(String::new(), |_| None));
-    drop_other_inputs(&CLEANER.clean(html).to_string())
+    drop_other_inputs(&to_html(&CLEANER.clean(html)))
 }
 
 /// Cleans `html`, keeping only the `mdimg` URLs that start with `own`: the base
@@ -31,7 +33,7 @@ pub fn sanitize_html_resolving(
     own: &str,
     resolve: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
 ) -> String {
-    drop_other_inputs(&cleaner(own.to_string(), resolve).clean(html).to_string())
+    drop_other_inputs(&to_html(&cleaner(own.to_string(), resolve).clean(html)))
 }
 
 /// Whether `value`, once the webview resolves it against the page, is an image
@@ -591,6 +593,24 @@ mod tests {
             image_url_base: "http://mdimg.localhost/".to_string(),
         };
         render(markdown, &ctx).expect("not too deep").html
+    }
+
+    /// The linear serializer writes what html5ever's would, with this
+    /// application's own cleaner, on the README and the samples.
+    #[test]
+    fn serializes_as_html5ever_does() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+        let mut options = comrak::Options::default();
+        options.render.r#unsafe = true;
+        options.extension.table = true;
+        options.extension.tasklist = true;
+        options.extension.footnotes = true;
+        for file in ["README.md", "samples/showcase.md", "samples/second.md"] {
+            let markdown = std::fs::read_to_string(format!("{root}/{file}")).unwrap();
+            let html = comrak::markdown_to_html(&markdown, &options);
+            let document = cleaner("http://mdimg.localhost/".into(), |_| None).clean(&html);
+            assert_eq!(to_html(&document), document.to_string(), "{file}");
+        }
     }
 
     fn assert_without(out: &str, banned: &[&str]) {

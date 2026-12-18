@@ -1,0 +1,5 @@
+# ammonia hands out its cleaned tree only under this flag; src-tauri/src/serialize.rs
+# writes that tree to HTML in linear time (html5ever's serializer is quadratic on
+# many `&`). A RUSTFLAGS environment variable replaces this list: add the flag there too.
+[build]
+rustflags = ["--cfg", "ammonia_unstable"]
