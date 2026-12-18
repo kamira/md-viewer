@@ -3,7 +3,7 @@
 import { t, type MessageId } from '../i18n';
 import type { Shell } from './shell';
 
-export const PROJECT_URL = 'https://github.com/kamira/md-viewer';
+export const PROJECT_URL = 'https://kamira.github.io/md-viewer/';
 
 const node = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = ''): HTMLElementTagNameMap[K] => {
   const el = document.createElement(tag);

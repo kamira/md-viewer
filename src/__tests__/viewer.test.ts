@@ -1186,13 +1186,13 @@ describe('menu bar', () => {
 
   it('opens the project page and the dialogs of the help menu', async () => {
     choose('說明', '專案網頁');
-    expect(urls).toEqual(['https://github.com/kamira/md-viewer']);
+    expect(urls).toEqual(['https://kamira.github.io/md-viewer/']);
     choose('說明', '關於 md-viewer');
     await settle();
     const about = shell.root.querySelector('dialog')!;
     expect(about.textContent).toContain('版本 0.2.0');
     expect(about.textContent).toContain('MIT');
-    expect(about.textContent).toContain('https://github.com/kamira/md-viewer');
+    expect(about.textContent).toContain('https://kamira.github.io/md-viewer/');
     about.querySelector<HTMLElement>('.dialog-close')!.click();
     expect(shell.root.querySelector('dialog')).toBeNull();
     choose('說明', '快捷鍵');
