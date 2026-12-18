@@ -11,12 +11,13 @@
 //! html5ever Project Developers).
 //!
 //! ammonia hands out its tree only under `--cfg ammonia_unstable`, which
-//! `.cargo/config.toml` at the repository root sets for every build.
+//! `.cargo/config.toml` at the repository root sets for rustc and rustdoc.
 
 #[cfg(not(ammonia_unstable))]
 compile_error!(
-    "md-viewer needs `--cfg ammonia_unstable` (set in .cargo/config.toml at the repository root); \
-     a RUSTFLAGS environment variable replaces it, so add the flag there too"
+    "md-viewer needs `--cfg ammonia_unstable`, which .cargo/config.toml at the repository root \
+     sets in build.rustflags and build.rustdocflags; a RUSTFLAGS or RUSTDOCFLAGS environment \
+     variable replaces those, so add the flag there too"
 );
 
 use std::io;
