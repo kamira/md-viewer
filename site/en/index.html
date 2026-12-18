@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>md-viewer: an offline Markdown viewer</title>
+<meta name="description" content="A lightweight, fully offline, read-only Markdown viewer for Windows. Tabs, a contents pane, eight diagram languages, LaTeX math, print and PDF export.">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<link rel="alternate" hreflang="zh-Hant-TW" href="../">
+<link rel="alternate" hreflang="en" href="./">
+</head>
+<body>
+<a class="skip" href="#main">Skip to main content</a>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#main">
+      <svg width="28" height="28" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false"><path d="M128 64H768L960 256V896Q960 960 896 960H128Q64 960 64 896V128Q64 64 128 64Z" fill="#3b5bdb"/><path d="M768 64L960 256H832Q768 256 768 192Z" fill="#a5b8ff"/><path d="M128 768V320H256L352 448L448 320H576V768H448V544L352 672L256 544V768Z" fill="#fff"/><path d="M704 320H832V544H896V640L768 768L640 640V544H704Z" fill="#fff"/></svg>
+      md-viewer
+    </a>
+    <nav class="sections" aria-label="On this page">
+      <a href="#features">Features</a>
+      <a href="#diagrams">Diagrams</a>
+      <a href="#safety">Safety</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/kamira/md-viewer">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language 語言">
+      <a href="../" hreflang="zh-Hant-TW" lang="zh-Hant-TW">繁體中文</a>
+      <span aria-current="page">English</span>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+<div class="hero">
+  <div class="wrap">
+    <div>
+      <svg width="88" height="88" viewBox="0 0 1024 1024" role="img" aria-label="md-viewer icon"><path d="M128 64H768L960 256V896Q960 960 896 960H128Q64 960 64 896V128Q64 64 128 64Z" fill="#3b5bdb"/><path d="M768 64L960 256H832Q768 256 768 192Z" fill="#a5b8ff"/><path d="M128 768V320H256L352 448L448 320H576V768H448V544L352 672L256 544V768Z" fill="#fff"/><path d="M704 320H832V544H896V640L768 768L640 640V544H704Z" fill="#fff"/></svg>
+      <p class="eyebrow">Keep it offline.</p>
+      <h1>An offline Markdown viewer</h1>
+      <p class="lead">Double-click a .md file to read it. md-viewer is lightweight, read-only and never goes online: open documents side by side in tabs, with eight diagram languages and LaTeX math, and print them or export them to PDF.</p>
+      <div class="btns">
+        <a class="btn primary" href="https://github.com/kamira/md-viewer/releases/latest">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+          Download for Windows
+        </a>
+        <a class="btn" href="https://github.com/kamira/md-viewer">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 6 2 12l6 6M16 6l6 6-6 6"/></svg>
+          Source code
+        </a>
+      </div>
+      <p class="meta">Windows 10/11 x64 · No administrator rights needed · MIT licence · Free</p>
+      <div class="note"><p><b>The installer is not code-signed.</b> Windows SmartScreen will warn you. Once you have checked that the file came from this project’s Releases page, choose “More info”, then “Run anyway”. <a href="#verify">How to check the download</a></p></div>
+    </div>
+    <figure class="slot main">
+      <figcaption><b>Screenshot to come: the main window</b><br>Light theme, contents pane on the left, three tabs, a Mermaid diagram and a formula in the document</figcaption>
+    </figure>
+  </div>
+</div>
+
+<section id="features" aria-labelledby="features-h">
+  <div class="wrap">
+    <h2 id="features-h">Features</h2>
+    <p class="sub">It does one thing: show Markdown well. It cannot edit, and it does not go online.</p>
+    <ul class="grid3">
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M3 7l2-3h5l2 3"/></svg>
+        <h3>Tabs</h3>
+        <p>Every document opens in the same window. Double-click, drag and drop, Ctrl+O or a link in a document opens a new tab; a file that is already open is switched to instead.</p>
+        <figure class="slot"><figcaption><b>Screenshot to come: the tab bar</b><br>Five or six tabs, the pointer over one</figcaption></figure>
+      </li>
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16M8 12h12M8 18h12M4 12h.01M4 18h.01"/></svg>
+        <h3>Contents</h3>
+        <p>The contents pane can be hidden, resized and folded, and highlights the section you are reading. Alt+← and Alt+→ go back and forth between the places you jumped to.</p>
+        <figure class="slot"><figcaption><b>Screenshot to come: the contents pane</b><br>One level folded, the current section highlighted</figcaption></figure>
+      </li>
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="6" rx="1"/><rect x="14" y="15" width="7" height="6" rx="1"/><path d="M6.5 9v6h7.5"/></svg>
+        <h3>Eight diagram languages</h3>
+        <p>Mermaid, Vega, WaveDrom, GraphViz and Pikchr are built in; PlantUML, D2 and TikZ use tools on your computer. <a href="#diagrams">The full list</a></p>
+        <figure class="slot"><figcaption><b>Screenshot to come: diagrams</b><br>Mermaid, Vega and WaveDrom in one document</figcaption></figure>
+      </li>
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 4H6l6 8-6 8h12"/></svg>
+        <h3>Math</h3>
+        <p>KaTeX, with <code>$…$</code>, <code>$$…$$</code> and <code>```math</code> blocks. Also GFM tables, task lists, footnotes and syntax highlighting.</p>
+      </li>
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 9V3h12v6M6 18H4a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1h-2"/><rect x="6" y="14" width="12" height="7"/></svg>
+        <h3>Print and PDF</h3>
+        <p>Only the current tab is printed. PDF export saves straight to a file, and diagrams are not split across pages.</p>
+        <figure class="slot"><figcaption><b>Screenshot to come: an exported PDF</b><br>Two pages side by side, a diagram whole on the second</figcaption></figure>
+      </li>
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 3a9 9 0 0 0 0 18"/></svg>
+        <h3>Light, dark, two languages</h3>
+        <p>The theme can follow the system. The interface is in English or Traditional Chinese, following the system language by default. Saved files reload by themselves and keep their scroll position.</p>
+        <figure class="slot"><figcaption><b>Screenshot to come: the dark theme</b><br>English interface, the View menu open</figcaption></figure>
+      </li>
+    </ul>
+    <p class="meta">Menus, shortcuts and the settings file are described in full in the <a href="https://github.com/kamira/md-viewer#readme">README</a> (in Traditional Chinese).</p>
+  </div>
+</section>
+
+<section id="diagrams" aria-labelledby="diagrams-h">
+  <div class="wrap">
+    <h2 id="diagrams-h">Diagram languages</h2>
+    <p class="sub">Recognised by the language tag of a fenced code block, in any case. There is an example of each in <a href="https://github.com/kamira/md-viewer/blob/main/samples/showcase.md">samples/showcase.md</a>.</p>
+    <div class="tbl" role="region" aria-labelledby="diagrams-h" tabindex="0">
+      <table>
+        <thead><tr><th scope="col">Language tag</th><th scope="col">Drawn with</th><th scope="col">Needs installing</th></tr></thead>
+        <tbody>
+          <tr><td><code>mermaid</code></td><td>mermaid.js</td><td><span class="pill ok">Built in</span></td></tr>
+          <tr><td><code>vega</code>, <code>vega-lite</code></td><td>vega-embed (only data written in the document)</td><td><span class="pill ok">Built in</span></td></tr>
+          <tr><td><code>wavedrom</code></td><td>WaveDrom</td><td><span class="pill ok">Built in</span></td></tr>
+          <tr><td><code>dot</code>, <code>graphviz</code></td><td>viz.js (WebAssembly)</td><td><span class="pill ok">Built in</span></td></tr>
+          <tr><td><code>pikchr</code></td><td>Pikchr (compiled into the app)</td><td><span class="pill ok">Built in</span></td></tr>
+          <tr><td><code>plantuml</code>, <code>puml</code></td><td>PlantUML</td><td><span class="pill">Java + plantuml.jar</span></td></tr>
+          <tr><td><code>d2</code></td><td>D2</td><td><span class="pill">d2</span></td></tr>
+          <tr><td><code>tikz</code></td><td>xelatex (or latex) + dvisvgm, run only once you agree, for each document</td><td><span class="pill">TeX Live or MiKTeX</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3 class="tools">Optional tools</h3>
+    <p class="tools">Needed only for the diagrams that use them. When a tool is missing, that diagram shows how to install it and the rest of the document shows as usual; the app never downloads anything for you.</p>
+    <ul class="grid3">
+      <li class="card"><h3>PlantUML</h3><p>Install Java, download <code>plantuml.jar</code>, and set <code>tools.plantuml_jar</code> in the settings file or the <code>PLANTUML_JAR</code> variable.</p></li>
+      <li class="card"><h3>D2</h3><p>Install it from d2lang.com and put it on <code>PATH</code>, or set <code>tools.d2</code> in the settings file.</p></li>
+      <li class="card"><h3>TikZ</h3><p>TeX Live or MiKTeX, with <code>xelatex</code> and <code>dvisvgm</code>. With xelatex, labels can be in Chinese.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="safety" aria-labelledby="safety-h">
+  <div class="wrap">
+    <h2 id="safety-h">Safety and privacy</h2>
+    <p class="sub">Opening a Markdown file someone sent you should not be a risk.</p>
+    <div class="grid2">
+      <ul class="plain">
+        <li><b>The app itself makes no network requests.</b> Every JS library is bundled with it; PlantUML, D2 and TikZ only call tools on your computer.</li>
+        <li><b><code>&lt;script&gt;</code>, event attributes and <code>javascript:</code> links are removed from documents.</b></li>
+        <li><b>TikZ does not run by default.</b> TeX is a full programming language, so each document asks you first (Run once, Always allow for this document, No); LaTeX always runs with shell-escape off.</li>
+        <li><b>Hostile files do not hang the app.</b> A document nested more than 500 levels deep, or with an unusually large structure, asks first whether to show it as plain text; an image over 50 MB or a diagram over 100 KB waits for you to press “Load anyway” or “Draw anyway”.</li>
+        <li><b>Releases</b>: every GitHub Action is pinned to a commit SHA, and each release comes with <code>SHA256SUMS.txt</code>.</li>
+      </ul>
+      <div class="stack">
+        <figure class="slot wide"><figcaption><b>Screenshot to come: the “Show as plain text” dialog</b><br>Shown when a file is nested too deeply</figcaption></figure>
+        <figure class="slot wide"><figcaption><b>Screenshot to come: “Image too large; not loaded” and “Load anyway”</b><br>Where an 80 MB image sits in a document</figcaption></figure>
+      </div>
+    </div>
+    <div class="not">
+      <h3>What it does not promise</h3>
+      <ul class="plain">
+        <li>A diagram whose source is small but which expands into a great deal of data when drawn (a Vega <code>sequence</code>, a huge GraphViz graph) is not held back, and the window may stop responding for a while.</li>
+        <li>The image limit is on file size, not on decoded pixels: a small file with enormous dimensions can still freeze the view.</li>
+        <li>The TikZ command allow-list is only a second layer; <b>the prompt is the safety boundary</b>, so agree only for documents you trust.</li>
+        <li><code>SHA256SUMS.txt</code> is uploaded by the same workflow as the installer: it shows that the download is complete, not that it was not tampered with.</li>
+      </ul>
+      <p><a href="https://github.com/kamira/md-viewer#安全與隱私">The full table of limits in the README</a> (in Traditional Chinese)</p>
+    </div>
+  </div>
+</section>
+
+<section id="install" aria-labelledby="install-h">
+  <div class="wrap">
+    <h2 id="install-h">Install</h2>
+    <p class="sub">Needs Windows 10 or 11 (x64) and WebView2, which Windows 11 already has.</p>
+    <div class="grid2">
+      <div class="card">
+        <ol class="steps">
+          <li>Download the latest <code>md-viewer_&lt;version&gt;_x64-setup.exe</code> from <a href="https://github.com/kamira/md-viewer/releases/latest">Releases</a>.</li>
+          <li>Run the installer. If SmartScreen warns you, choose “More info”, then “Run anyway”.</li>
+          <li>It installs for your user account only and registers <code>.md</code> and <code>.markdown</code>, so double-clicking a Markdown file opens it in md-viewer.</li>
+          <li>To upgrade, run the new installer; your settings and recent files are kept.</li>
+        </ol>
+      </div>
+      <div class="card" id="verify">
+        <h3>Check the download</h3>
+        <p>In PowerShell, in your downloads folder, compare the result with <code>SHA256SUMS.txt</code> from the release:</p>
+        <pre><code>Get-FileHash .\md-viewer_*_x64-setup.exe -Algorithm SHA256</code></pre>
+        <p>macOS and Linux can build it from source, but there is no installer for them, and “Export PDF” uses the system print dialog instead.</p>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>md-viewer · MIT licence</span>
+    <nav aria-label="Project links">
+      <a href="https://github.com/kamira/md-viewer">Source code</a>
+      <a href="https://github.com/kamira/md-viewer/releases">All releases</a>
+      <a href="https://github.com/kamira/md-viewer/releases/latest">What’s new in the latest release</a>
+      <a href="https://github.com/kamira/md-viewer/issues">Report a problem</a>
+    </nav>
+    <span class="privacy">This page uses no cookies, trackers, scripts or web fonts.</span>
+  </div>
+</footer>
+</body>
+</html>

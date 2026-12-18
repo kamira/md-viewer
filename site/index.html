@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>md-viewer：離線的 Markdown 檢視器</title>
+<meta name="description" content="輕量、完全離線的唯讀 Markdown 檢視器，給 Windows 用。分頁、目錄、八種圖表語法、LaTeX 數學式、列印與匯出 PDF。">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<link rel="alternate" hreflang="zh-Hant-TW" href="./">
+<link rel="alternate" hreflang="en" href="en/">
+</head>
+<body>
+<a class="skip" href="#main">跳到主要內容</a>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#main">
+      <svg width="28" height="28" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false"><path d="M128 64H768L960 256V896Q960 960 896 960H128Q64 960 64 896V128Q64 64 128 64Z" fill="#3b5bdb"/><path d="M768 64L960 256H832Q768 256 768 192Z" fill="#a5b8ff"/><path d="M128 768V320H256L352 448L448 320H576V768H448V544L352 672L256 544V768Z" fill="#fff"/><path d="M704 320H832V544H896V640L768 768L640 640V544H704Z" fill="#fff"/></svg>
+      md-viewer
+    </a>
+    <nav class="sections" aria-label="頁內導覽">
+      <a href="#features">功能</a>
+      <a href="#diagrams">圖表語法</a>
+      <a href="#safety">安全</a>
+      <a href="#install">安裝</a>
+      <a href="https://github.com/kamira/md-viewer">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="語言 Language">
+      <span aria-current="page">繁體中文</span>
+      <a href="en/" hreflang="en" lang="en">English</a>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+<div class="hero">
+  <div class="wrap">
+    <div>
+      <svg width="88" height="88" viewBox="0 0 1024 1024" role="img" aria-label="md-viewer 圖示"><path d="M128 64H768L960 256V896Q960 960 896 960H128Q64 960 64 896V128Q64 64 128 64Z" fill="#3b5bdb"/><path d="M768 64L960 256H832Q768 256 768 192Z" fill="#a5b8ff"/><path d="M128 768V320H256L352 448L448 320H576V768H448V544L352 672L256 544V768Z" fill="#fff"/><path d="M704 320H832V544H896V640L768 768L640 640V544H704Z" fill="#fff"/></svg>
+      <p class="eyebrow" lang="en">Keep it offline.</p>
+      <h1>離線的 Markdown 檢視器</h1>
+      <p class="lead">雙擊 .md 就能讀。md-viewer 輕量、唯讀、不連網：多份文件用分頁並排，支援八種圖表語法與 LaTeX 數學式，可以直接列印或匯出 PDF。</p>
+      <div class="btns">
+        <a class="btn primary" href="https://github.com/kamira/md-viewer/releases/latest">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+          下載 Windows 版
+        </a>
+        <a class="btn" href="https://github.com/kamira/md-viewer">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 6 2 12l6 6M16 6l6 6-6 6"/></svg>
+          原始碼
+        </a>
+      </div>
+      <p class="meta">Windows 10／11 x64 · 不需要系統管理員權限 · MIT 授權 · 免費</p>
+      <div class="note"><p><b>安裝檔沒有程式碼簽章。</b>Windows SmartScreen 會出現警告；確認檔案是從本專案的 Releases 下載的之後，按「其他資訊」→「仍要執行」。<a href="#verify">怎麼核對下載的檔案</a></p></div>
+    </div>
+    <figure class="slot main">
+      <figcaption><b>截圖待補：主視窗</b><br>淺色主題，左側目錄、上方三個分頁、文件裡有一張 Mermaid 圖與一段數學式</figcaption>
+    </figure>
+  </div>
+</div>
+
+<section id="features" aria-labelledby="features-h">
+  <div class="wrap">
+    <h2 id="features-h">功能</h2>
+    <p class="sub">只做一件事：把 Markdown 好好地顯示出來。不能編輯，也不連網。</p>
+    <ul class="grid3">
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M3 7l2-3h5l2 3"/></svg>
+        <h3>分頁</h3>
+        <p>所有文件都在同一個視窗。雙擊、拖放、Ctrl+O 或點文件裡的連結，都開成新分頁；已經開著的檔案直接切過去。</p>
+        <figure class="slot"><figcaption><b>截圖待補：分頁列</b><br>五、六個分頁，滑鼠停在一個上</figcaption></figure>
+      </li>
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16M8 12h12M8 18h12M4 12h.01M4 18h.01"/></svg>
+        <h3>目錄</h3>
+        <p>左側目錄可以隱藏、調寬度、收合子標題，捲動時高亮目前章節。Alt+← / Alt+→ 在跳過的段落之間來回。</p>
+        <figure class="slot"><figcaption><b>截圖待補：目錄</b><br>有一層收合、目前章節高亮</figcaption></figure>
+      </li>
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="6" rx="1"/><rect x="14" y="15" width="7" height="6" rx="1"/><path d="M6.5 9v6h7.5"/></svg>
+        <h3>八種圖表</h3>
+        <p>Mermaid、Vega、WaveDrom、GraphViz、Pikchr 內建；PlantUML、D2、TikZ 用你電腦上的工具。<a href="#diagrams">完整清單</a></p>
+        <figure class="slot"><figcaption><b>截圖待補：圖表</b><br>同一份文件裡的 Mermaid、Vega、WaveDrom</figcaption></figure>
+      </li>
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 4H6l6 8-6 8h12"/></svg>
+        <h3>數學式</h3>
+        <p>KaTeX，支援 <code>$…$</code>、<code>$$…$$</code> 與 <code>```math</code> 區塊。也有 GFM 表格、任務清單、註腳與程式碼上色。</p>
+      </li>
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 9V3h12v6M6 18H4a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1h-2"/><rect x="6" y="14" width="12" height="7"/></svg>
+        <h3>列印與 PDF</h3>
+        <p>只輸出目前的分頁。匯出 PDF 直接存檔，圖表不會跨頁切開。</p>
+        <figure class="slot"><figcaption><b>截圖待補：匯出的 PDF</b><br>兩頁並排，圖表完整落在第二頁</figcaption></figure>
+      </li>
+      <li class="card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 3a9 9 0 0 0 0 18"/></svg>
+        <h3>淺色、深色、兩種語言</h3>
+        <p>主題可跟隨系統。介面有繁體中文與英文，預設跟系統語言。檔案存檔後自動重新讀取，保留捲動位置。</p>
+        <figure class="slot"><figcaption><b>截圖待補：深色主題</b><br>英文介面、「檢視」選單展開</figcaption></figure>
+      </li>
+    </ul>
+    <p class="meta">選單、快捷鍵與設定檔的完整說明在 <a href="https://github.com/kamira/md-viewer#readme">README</a>。</p>
+  </div>
+</section>
+
+<section id="diagrams" aria-labelledby="diagrams-h">
+  <div class="wrap">
+    <h2 id="diagrams-h">支援的圖表語法</h2>
+    <p class="sub">用 fenced code block 的語言標籤辨識，不分大小寫。每種語法的範例在 <a href="https://github.com/kamira/md-viewer/blob/main/samples/showcase.md">samples/showcase.md</a>。</p>
+    <div class="tbl" role="region" aria-labelledby="diagrams-h" tabindex="0">
+      <table>
+        <thead><tr><th scope="col">語言標籤</th><th scope="col">繪製方式</th><th scope="col">需要另外安裝</th></tr></thead>
+        <tbody>
+          <tr><td><code>mermaid</code></td><td>mermaid.js</td><td><span class="pill ok">內建</span></td></tr>
+          <tr><td><code>vega</code>、<code>vega-lite</code></td><td>vega-embed（只能用寫在文件裡的資料）</td><td><span class="pill ok">內建</span></td></tr>
+          <tr><td><code>wavedrom</code></td><td>WaveDrom</td><td><span class="pill ok">內建</span></td></tr>
+          <tr><td><code>dot</code>、<code>graphviz</code></td><td>viz.js（WebAssembly）</td><td><span class="pill ok">內建</span></td></tr>
+          <tr><td><code>pikchr</code></td><td>Pikchr（內建於程式）</td><td><span class="pill ok">內建</span></td></tr>
+          <tr><td><code>plantuml</code>、<code>puml</code></td><td>PlantUML</td><td><span class="pill">Java + plantuml.jar</span></td></tr>
+          <tr><td><code>d2</code></td><td>D2</td><td><span class="pill">d2</span></td></tr>
+          <tr><td><code>tikz</code></td><td>xelatex（或 latex）+ dvisvgm，每份文件要你同意才執行</td><td><span class="pill">TeX Live 或 MiKTeX</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3 class="tools">選用的外部工具</h3>
+    <p class="tools">只有用到對應的圖表時才需要。缺少工具時，那張圖的位置顯示安裝提示，其餘內容照常顯示；程式不會替你下載。</p>
+    <ul class="grid3">
+      <li class="card"><h3>PlantUML</h3><p>安裝 Java，下載 <code>plantuml.jar</code>，在設定檔指定 <code>tools.plantuml_jar</code> 或設定 <code>PLANTUML_JAR</code>。</p></li>
+      <li class="card"><h3>D2</h3><p>從 d2lang.com 安裝，放在 <code>PATH</code>，或在設定檔指定 <code>tools.d2</code>。</p></li>
+      <li class="card"><h3>TikZ</h3><p>TeX Live 或 MiKTeX，需含 <code>xelatex</code> 與 <code>dvisvgm</code>。用 xelatex 時支援中文標籤。</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="safety" aria-labelledby="safety-h">
+  <div class="wrap">
+    <h2 id="safety-h">安全與隱私</h2>
+    <p class="sub">打開別人寄來的 Markdown，不應該有風險。</p>
+    <div class="grid2">
+      <ul class="plain">
+        <li><b>程式本身不發出任何網路請求。</b>所有 JS 函式庫都打包在程式裡；PlantUML、D2、TikZ 只呼叫你電腦上的工具。</li>
+        <li><b>文件裡的 <code>&lt;script&gt;</code>、事件屬性與 <code>javascript:</code> 連結都會被移除。</b></li>
+        <li><b>TikZ 預設不執行。</b>TeX 是完整的程式語言，每份文件都要你同意（執行一次、這份文件一律允許、不要）；LaTeX 一律關閉 shell-escape。</li>
+        <li><b>惡意檔案不會讓程式卡住。</b>巢狀超過 500 層、結構異常龐大的文件先問你要不要以純文字顯示；超過 50 MB 的圖片、超過 100 KB 的圖表要你按「仍要載入」「仍要繪製」。</li>
+        <li><b>發行流程</b>：GitHub Actions 的 action 都釘在 commit SHA，Release 附 <code>SHA256SUMS.txt</code>。</li>
+      </ul>
+      <div class="stack">
+        <figure class="slot wide"><figcaption><b>截圖待補：「以純文字顯示」對話框</b><br>開啟巢狀過深的檔案時跳出</figcaption></figure>
+        <figure class="slot wide"><figcaption><b>截圖待補：「圖片太大，未載入」＋「仍要載入」</b><br>文件裡一張 80 MB 圖片的位置</figcaption></figure>
+      </div>
+    </div>
+    <div class="not">
+      <h3>它不保證的事</h3>
+      <ul class="plain">
+        <li>原始碼很小、但繪製時展開成大量資料的圖表（例如 Vega 的 <code>sequence</code>、極大的 GraphViz 圖）不會被擋下，視窗仍可能暫時沒有回應。</li>
+        <li>圖片上限看檔案大小，不看解碼後的像素量；檔案很小但寬高極大的圖片仍可能讓畫面當掉。</li>
+        <li>TikZ 的指令允許清單只是第二層防護；<b>同意提示才是安全邊界</b>，只對信任的文件按同意。</li>
+        <li><code>SHA256SUMS.txt</code> 和安裝檔由同一個流程上傳，只能確認下載完整，不能證明檔案沒被竄改。</li>
+      </ul>
+      <p><a href="https://github.com/kamira/md-viewer#安全與隱私">README 的完整上限表</a></p>
+    </div>
+  </div>
+</section>
+
+<section id="install" aria-labelledby="install-h">
+  <div class="wrap">
+    <h2 id="install-h">安裝</h2>
+    <p class="sub">需要 Windows 10 或 11（x64）與 WebView2；Windows 11 已內建 WebView2。</p>
+    <div class="grid2">
+      <div class="card">
+        <ol class="steps">
+          <li>到 <a href="https://github.com/kamira/md-viewer/releases/latest">Releases</a> 下載最新版的 <code>md-viewer_&lt;版本&gt;_x64-setup.exe</code>。</li>
+          <li>執行安裝檔。SmartScreen 出現警告時，按「其他資訊」→「仍要執行」。</li>
+          <li>安裝在目前使用者帳號下，會註冊 <code>.md</code> 與 <code>.markdown</code> 的檔案關聯。之後雙擊 Markdown 檔就會用 md-viewer 開啟。</li>
+          <li>升級：直接執行新版安裝檔，設定與最近的檔案清單都會保留。</li>
+        </ol>
+      </div>
+      <div class="card" id="verify">
+        <h3>核對下載的檔案</h3>
+        <p>在下載資料夾開 PowerShell，把結果和 Release 附的 <code>SHA256SUMS.txt</code> 比對：</p>
+        <pre><code>Get-FileHash .\md-viewer_*_x64-setup.exe -Algorithm SHA256</code></pre>
+        <p>macOS 與 Linux 可以從原始碼建置，但沒有提供安裝檔，「匯出 PDF」會改用系統列印對話框。</p>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>md-viewer · MIT 授權</span>
+    <nav aria-label="專案連結">
+      <a href="https://github.com/kamira/md-viewer">原始碼</a>
+      <a href="https://github.com/kamira/md-viewer/releases">所有版本</a>
+      <a href="https://github.com/kamira/md-viewer/releases/latest">最新版的變更內容</a>
+      <a href="https://github.com/kamira/md-viewer/issues">回報問題</a>
+    </nav>
+    <span class="privacy">這個網頁不使用 cookie、追蹤器、指令碼或外部字型。</span>
+  </div>
+</footer>
+</body>
+</html>
