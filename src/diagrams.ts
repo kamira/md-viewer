@@ -69,6 +69,22 @@ const NAMES: Record<string, string> = {
 
 const nameOf = (el: HTMLElement) => NAMES[el.dataset.lang ?? ''] ?? el.dataset.lang ?? '';
 
+/** What a diagram's box is called in the interface. */
+export const diagramName = (el: HTMLElement) => t('diagramName', { name: nameOf(el) });
+
+/** `el` holds its drawing: it can be enlarged (`ui/lightbox`), from the keyboard too. */
+function setDone(el: HTMLElement): void {
+  el.dataset.state = 'done';
+  el.tabIndex = 0;
+  el.setAttribute('role', 'group');
+  el.setAttribute('aria-label', t('diagramEnlarge', { name: nameOf(el) }));
+}
+
+/** `el` no longer holds a drawing. */
+function clearDone(el: HTMLElement): void {
+  for (const name of ['tabindex', 'role', 'aria-label']) el.removeAttribute(name);
+}
+
 /** The error each box shows, kept to show it again in another language. */
 const errors = new WeakMap<HTMLElement, ShownError>();
 
@@ -108,6 +124,7 @@ function waitingLabel(el: HTMLElement): HTMLElement {
 
 function setPending(el: HTMLElement): void {
   sourceOf(el);
+  clearDone(el);
   el.dataset.state = 'pending';
   el.replaceChildren(waitingLabel(el));
 }
@@ -123,6 +140,7 @@ function showError(el: HTMLElement, error: ShownError): void {
     box.append(button('diagram-link', t('openSettings'), () => hooks.onOpenSettings?.()));
   }
   box.append(sourceDetails(el));
+  clearDone(el);
   el.dataset.state = 'error';
   el.replaceChildren(box);
 }
@@ -239,7 +257,7 @@ async function draw(el: HTMLElement, theme: Theme, load: () => Promise<Renderer>
     await render(source, output, theme);
     if (drawn.get(el) !== turn) return;
     el.replaceChildren(output);
-    el.dataset.state = 'done';
+    setDone(el);
   } catch (error) {
     if (drawn.get(el) !== turn) return;
     showError(el, { type: 'failed', detail: errorText(error) });
@@ -319,7 +337,7 @@ export function applyBackendResult(root: HTMLElement, currentVersion: number, ms
       sourceOf(el);
       // Sanitized by the backend.
       el.innerHTML = msg.svg ?? '';
-      el.dataset.state = 'done';
+      setDone(el);
     }
   }
   return targets.length > 0;
@@ -344,7 +362,8 @@ export function flushBuffered(root: HTMLElement, currentVersion: number, buffer:
 
 /**
  * Puts the boxes under `root` into the interface language again: what they say
- * while waiting, failed, skipped or asking. Drawings are not touched.
+ * while waiting, failed, skipped or asking, and the names of the drawn ones.
+ * Drawings are not touched.
  */
 export function relabelDiagrams(root: HTMLElement): void {
   for (const el of root.querySelectorAll<HTMLElement>('.diagram[data-state]')) {
@@ -352,6 +371,9 @@ export function relabelDiagrams(root: HTMLElement): void {
     if (state === 'pending') {
       const label = el.querySelector(':scope > .diagram-pending');
       if (label) label.textContent = t('diagramDrawing', { name: nameOf(el) });
+    } else if (state === 'done') {
+      // Not one the document's own HTML made up.
+      if (el.hasAttribute('tabindex')) setDone(el);
     } else if (state === 'error') {
       const error = errors.get(el);
       if (error) showError(el, error);

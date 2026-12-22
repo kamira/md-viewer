@@ -24,11 +24,17 @@ function openDialog(shell: Shell, title: string, body: Node[], actions: HTMLButt
   const row = node('div', 'dialog-actions');
   row.append(...actions);
   dialog.append(heading, ...body, row);
+  showModal(shell, dialog, focus);
+  return dialog;
+}
+
+/** Shows `dialog`, an `.app-dialog`, in place of one already open, and removes it once closed. */
+export function showModal(shell: Shell, dialog: HTMLDialogElement, focus: HTMLElement): void {
   // Whoever had the focus gets it back.
   const before = document.activeElement;
   dialog.addEventListener('close', () => {
     dialog.remove();
-    if (before instanceof HTMLElement && before.isConnected) before.focus();
+    if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true });
   });
   // Its own `close` handler settles what it was asked.
   shell.root.querySelector('.app-dialog')?.dispatchEvent(new Event('close'));
@@ -36,10 +42,9 @@ function openDialog(shell: Shell, title: string, body: Node[], actions: HTMLButt
   if (dialog.showModal) dialog.showModal();
   else dialog.open = true;
   focus.focus();
-  return dialog;
 }
 
-function closeDialog(dialog: HTMLDialogElement): void {
+export function closeDialog(dialog: HTMLDialogElement): void {
   if (dialog.close) dialog.close();
   else dialog.dispatchEvent(new Event('close'));
 }
@@ -120,6 +125,9 @@ const SHORTCUTS: [keys: string, what: MessageId][] = [
   ['Alt+F / Alt+V / Alt+H', 'scMenuKeys'],
   ['← / →', 'scTabRow'],
   ['← / →', 'scTocFold'],
+  ['Enter', 'scZoomOpen'],
+  ['+ / − / 0', 'scZoom'],
+  ['← / → / ↑ / ↓', 'scZoomMove'],
 ];
 
 export function showShortcuts(shell: Shell): HTMLDialogElement {
