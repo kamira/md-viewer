@@ -298,3 +298,40 @@ body {
   white-space: nowrap;
 }
 .empty-recent { color: var(--muted); margin-bottom: 0; }
+
+/* A diagram or image enlarged over the whole window; its background is the page's, which a diagram was drawn for. */
+.app > .lightbox {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--bg);
+  overflow: hidden;
+}
+.lightbox-stage { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; user-select: none; }
+.lightbox-stage.dragging { cursor: grabbing; }
+.lightbox-stage:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.lightbox-drawing { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.lightbox-bar {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px #0003;
+  user-select: none;
+}
+.lightbox-bar button { min-width: 32px; padding: 3px 10px; }
+.lightbox-bar button:hover { background: var(--hover); }
+.lightbox-scale { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }

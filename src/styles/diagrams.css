@@ -1,6 +1,6 @@
 /* The states of a diagram box (design 7b). */
 .diagram { margin: 1em 0; overflow: auto; }
-.diagram[data-state="done"] { border: 1px solid #8884; border-radius: 6px; padding: 8px; }
+.diagram[data-state="done"] { border: 1px solid #8884; border-radius: 6px; padding: 8px; cursor: zoom-in; }
 
 .diagram-pending, .diagram-skipped {
   border: 1px dashed #888;

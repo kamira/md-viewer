@@ -18,6 +18,7 @@ import { classifyHref } from './nav';
 import type { PrintedTab } from './print';
 import { statusText, Tab, type TabHost } from './tab';
 import { askTooComplex, PROJECT_URL, showAbout, showShortcuts } from './ui/dialogs';
+import { closeLightbox, installLightbox } from './ui/lightbox';
 import { MenuBar, type MenuItem, type MenuSpec } from './ui/menu';
 import { pathLabel } from './ui/pathLabel';
 import { labelShell, resizableToc, setTocWidth, showEmpty, showToast, type Shell } from './ui/shell';
@@ -124,6 +125,7 @@ export class Viewer {
     hooks.onConsent = (root, always) => void this.tabs.find((t) => t.page === root)?.allowTikz(always);
     hooks.onOpenSettings = () => void this.attempt(this.host.invoke('open_settings_file'));
     hooks.onDrawLarge = (root, el) => void this.tabs.find((t) => t.page === root)?.drawLarge(el);
+    installLightbox(shell);
     this.tabHost = {
       invoke: (command, args) => this.host.invoke(command, args),
       isCurrent: (tab) => tab === this.current,
@@ -221,6 +223,7 @@ export class Viewer {
   select(tab: Tab): void {
     if (this.printing && tab !== this.current) return;
     if (this.current !== tab) {
+      closeLightbox(this.shell);
       this.current?.hide();
       this.current = tab;
       tab.show();
@@ -236,6 +239,7 @@ export class Viewer {
     this.tabs.splice(index, 1);
     tab.dispose();
     if (this.current === tab) {
+      closeLightbox(this.shell);
       this.current = undefined;
       const next = this.tabs[index] ?? this.tabs[index - 1];
       if (next) this.select(next);
@@ -578,6 +582,8 @@ export class Viewer {
   /** Only the tab on screen is drawn again now; the others when they are shown. */
   private changeTheme(change: () => void): void {
     change();
+    // Its copy of a drawing would keep the old colours.
+    closeLightbox(this.shell);
     this.showTheme();
     this.current?.redraw();
   }
