@@ -83,6 +83,45 @@ describe('opening', () => {
   });
 });
 
+describe('images', () => {
+  const add = (html: string, width = 400) => {
+    box.insertAdjacentHTML('afterend', html);
+    const img = shell.content.querySelector('img')!;
+    // jsdom loads no images.
+    Object.defineProperties(img, { naturalWidth: { value: width }, naturalHeight: { value: width / 2 } });
+    img.dispatchEvent(new Event('load'));
+    return img;
+  };
+  const shown = () => dialog()!.querySelector('.lightbox-drawing')!.shadowRoot!.querySelector('img')!;
+
+  it('open at their own size when clicked, or on Enter', () => {
+    const img = add('<p><img src="http://mdimg.localhost/1/ab/0" alt="cat" width="50"></p>');
+    click(img);
+    expect(shown().src).toBe(img.src);
+    expect(shown().style.width).toBe('400px');
+    expect(dialog()!.getAttribute('aria-label')).toBe('cat');
+    press('close');
+    img.focus();
+    key(img, 'Enter');
+    expect(dialog()).not.toBeNull();
+    expect(document.activeElement).not.toBe(img);
+  });
+
+  it('stay links inside a link', () => {
+    const img = add('<a href="#x"><img src="x.png"></a>');
+    expect(img.hasAttribute('tabindex')).toBe(false);
+    click(img);
+    expect(dialog()).toBeNull();
+  });
+
+  it('do nothing while broken', () => {
+    const img = add('<img src="x.png">', 0);
+    expect(img.hasAttribute('tabindex')).toBe(false);
+    click(img);
+    expect(dialog()).toBeNull();
+  });
+});
+
 describe('the box in the page', () => {
   it('can be reached and is named while drawn, and only then', () => {
     expect(box.tabIndex).toBe(0);
@@ -146,9 +185,9 @@ describe('the view', () => {
   const size = { width: 200, height: 100 };
   const stage = { width: 1000, height: 1000 };
 
-  it('fits and centres a drawing, enlarging a small one only so far', () => {
-    expect(fitView({ width: 2000, height: 1000 }, { width: 1048, height: 1000 })).toEqual({ scale: 0.5, x: 24, y: 250 });
-    expect(fitView(size, stage).scale).toBe(2);
+  it('fills the window with a drawing, large or small, below the bar', () => {
+    expect(fitView({ width: 2000, height: 1000 }, { width: 1048, height: 1088 })).toEqual({ scale: 0.5, x: 24, y: 314 });
+    expect(fitView(size, { width: 1048, height: 1088 })).toEqual({ scale: 5, x: 24, y: 314 });
   });
 
   it('keeps the point under the pointer in place', () => {

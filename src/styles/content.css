@@ -11,6 +11,8 @@
 .markdown-body h4, .markdown-body h5, .markdown-body h6 { line-height: 1.25; margin: 1.5em 0 0.6em; }
 .markdown-body a { color: var(--accent); }
 .markdown-body img { max-width: 100%; }
+/* Loaded, and not in a link: it can be enlarged (ui/lightbox.ts). */
+.markdown-body img[tabindex] { cursor: zoom-in; }
 .markdown-body blockquote {
   margin: 1em 0;
   padding: 0 1em;

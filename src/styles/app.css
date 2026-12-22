@@ -299,7 +299,7 @@ body {
 }
 .empty-recent { color: var(--muted); margin-bottom: 0; }
 
-/* A diagram enlarged over the whole window; its background is the page's, which it was drawn for. */
+/* A diagram or image enlarged over the whole window; its background is the page's, which a diagram was drawn for. */
 .app > .lightbox {
   position: fixed;
   inset: 0;

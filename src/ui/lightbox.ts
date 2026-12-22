@@ -1,4 +1,4 @@
-// A diagram on its own over the whole window, to zoom and move about in.
+// A diagram or image on its own over the whole window, to zoom and move about in.
 
 import { diagramName } from '../diagrams';
 import { t } from '../i18n';
@@ -22,8 +22,8 @@ export interface View extends Point {
 
 /** Between the fitted drawing and the edges of the window. */
 const MARGIN = 24;
-/** A small drawing is not blown up to the window at first. */
-const MAX_FIT = 2;
+/** Above it there is also the bar with the buttons. */
+const TOP = 64;
 const MIN_SCALE = 0.2;
 const MAX_SCALE = 16;
 /** One press of a button or key. */
@@ -37,11 +37,13 @@ const DRAG = 4;
 
 const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min), max);
 
-/** The whole drawing, centred. */
+/** The whole drawing, as large as the window allows, centred under the bar. */
 export function fitView(size: Size, stage: Size): View {
-  const room = Math.min((stage.width - 2 * MARGIN) / size.width, (stage.height - 2 * MARGIN) / size.height);
-  const scale = room > 0 ? Math.min(room, MAX_FIT) : 1;
-  return { scale, x: (stage.width - size.width * scale) / 2, y: (stage.height - size.height * scale) / 2 };
+  const width = stage.width - 2 * MARGIN;
+  const height = stage.height - TOP - MARGIN;
+  const room = Math.min(width / size.width, height / size.height);
+  const scale = room > 0 ? room : 1;
+  return { scale, x: MARGIN + (width - size.width * scale) / 2, y: TOP + (height - size.height * scale) / 2 };
 }
 
 /** `view` at `scale`, with what is at `point` staying there. */
@@ -82,8 +84,23 @@ function sizeOf(svg: SVGSVGElement): Size {
   return { width: shown.width || 300, height: shown.height || 150 };
 }
 
-/** Opens a drawn diagram when it is clicked, or on Enter while it has the focus. */
+/** What has a use of its own when clicked: links, and the controls of a Vega chart. */
+const CONTROLS = 'a, button, input, select, textarea, label, summary';
+
+/** An image of the document that is loaded, and not (in) a link. */
+const enlargeable = (el: Element): el is HTMLImageElement =>
+  el instanceof HTMLImageElement && el.naturalWidth > 0 && !el.closest(CONTROLS);
+
+/** Opens a drawn diagram or an image when it is clicked, or on Enter while it has the focus. */
 export function installLightbox(shell: Shell): void {
+  // Once loaded, an image can be reached from the keyboard. `load` does not bubble.
+  shell.content.addEventListener(
+    'load',
+    (event) => {
+      if (event.target instanceof Element && enlargeable(event.target)) event.target.tabIndex = 0;
+    },
+    true,
+  );
   let pressed: Point | undefined;
   shell.content.addEventListener(
     'pointerdown',
@@ -97,18 +114,20 @@ export function installLightbox(shell: Shell): void {
     if (from && Math.hypot(event.clientX - from.x, event.clientY - from.y) > DRAG) return;
     for (const target of event.composedPath()) {
       if (!(target instanceof Element)) continue;
-      // These have a use of their own: links, and the controls of a Vega chart.
-      if (target.matches('a, button, input, select, textarea, label, summary')) return;
-      if (target === shell.content) return;
-      if (target instanceof HTMLElement && target.matches('.diagram')) return open(shell, target);
+      if (target.matches(CONTROLS) || target === shell.content) return;
+      if (enlargeable(target)) return openImage(shell, target);
+      if (target instanceof HTMLElement && target.matches('.diagram')) return openDiagram(shell, target);
     }
   });
   shell.content.addEventListener('keydown', (event) => {
-    const box = event.target;
+    const target = event.target;
     if (event.key !== 'Enter' || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
-    if (!(box instanceof HTMLElement) || !box.matches('.diagram[data-state="done"]')) return;
+    if (!(target instanceof HTMLElement)) return;
+    const image = enlargeable(target);
+    if (!image && !target.matches('.diagram[data-state="done"]')) return;
     event.preventDefault();
-    open(shell, box);
+    if (image) openImage(shell, target);
+    else openDiagram(shell, target);
   });
 }
 
@@ -118,19 +137,34 @@ export function closeLightbox(shell: Shell): void {
   if (dialog) closeDialog(dialog);
 }
 
-function open(shell: Shell, box: HTMLElement): void {
+function openDiagram(shell: Shell, box: HTMLElement): void {
   const svg = box.dataset.state === 'done' ? drawingOf(box) : null;
   if (!svg) return;
-  const size = sizeOf(svg);
-  const name = diagramName(box);
+  open(shell, svg, svg.cloneNode(true) as SVGSVGElement, sizeOf(svg), diagramName(box));
+}
 
+function openImage(shell: Shell, img: HTMLImageElement): void {
+  const copy = document.createElement('img');
+  copy.src = img.currentSrc || img.src;
+  copy.alt = img.alt;
+  const size = { width: img.naturalWidth, height: img.naturalHeight };
+  open(shell, img, copy, size, img.alt || t('image'));
+}
+
+/** Shows `copy`, of `original` in the page, at `size` for 100%. */
+function open(
+  shell: Shell,
+  original: Element,
+  copy: SVGSVGElement | HTMLImageElement,
+  size: Size,
+  name: string,
+): void {
   const host = document.createElement('div');
   host.className = 'lightbox-drawing';
   // The text was measured in the page's font.
-  const page = getComputedStyle(svg.parentElement ?? box);
+  const page = getComputedStyle(original.parentElement ?? original);
   host.style.font = page.font;
   host.style.color = page.color;
-  const copy = svg.cloneNode(true) as SVGSVGElement;
   copy.style.display = 'block';
   copy.style.width = `${size.width}px`;
   copy.style.height = `${size.height}px`;
@@ -195,9 +229,9 @@ function open(shell: Shell, box: HTMLElement): void {
   /** Zooms about `point`, or the middle of the window. */
   const zoom = (factor: number, point?: Point) => {
     const { width, height } = room();
-    // A huge drawing fits only when smaller than the usual minimum.
-    const min = Math.min(MIN_SCALE, fitView(size, { width, height }).scale);
-    const scale = clamp(view.scale * factor, min, MAX_SCALE);
+    // A huge or tiny drawing may fit only outside the usual range.
+    const fit = fitView(size, { width, height }).scale;
+    const scale = clamp(view.scale * factor, Math.min(MIN_SCALE, fit), Math.max(MAX_SCALE, fit));
     change(zoomAt(view, scale, point ?? { x: width / 2, y: height / 2 }));
   };
   const inStage = (event: MouseEvent): Point => {
